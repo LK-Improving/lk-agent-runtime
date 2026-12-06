@@ -1,6 +1,6 @@
 # agent-harness 数据库与迁移文档
 
-> 事实来源：`deploy/compose.core.yaml`、`migrations/0001_core.sql`、`migrations/rag/0001_rag.sql`、`harness/bootstrap/migrate.py`、`harness/bootstrap/migrate_retrieval.py`、`harness/bootstrap/checkpoints.py`。
+> 事实来源：`deploy/compose.core.yaml`、`migrations/0001_core.sql`、`migrations/rag/0001_rag.sql`、`packages/harness/bootstrap/migrate.py`、`packages/harness/bootstrap/migrate_retrieval.py`、`packages/harness/bootstrap/checkpoints.py`。
 
 ## 1. 数据库实例与连接
 
