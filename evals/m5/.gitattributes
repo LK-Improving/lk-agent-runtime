@@ -1,3 +1,0 @@
-# 冻结资产按原始字节计算哈希，禁止 Git 自动转换换行。
-*.json -text
-*.jsonl -text

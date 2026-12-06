@@ -1,4 +1,4 @@
-"""单执行槽协调器；退出前等待引擎及其子任务真正停止。"""
+"""执行槽协调器；支持单槽或有界多槽并发，退出前等待全部引擎子任务排空。"""
 
 import asyncio
 import logging
@@ -23,6 +23,7 @@ class Worker:
         identity: str | None = None,
         checkpoint_timeout_seconds: float = 10,
         version_observer: Callable[[ReleaseManifest], ExecutionVersion] | None = None,
+        max_concurrent_runs: int = 1,
     ) -> None:
         self.store = store
         self.engine = engine
@@ -30,6 +31,7 @@ class Worker:
         self.identity = identity or uuid4().hex
         self.checkpoint_timeout_seconds = checkpoint_timeout_seconds
         self.version_observer = version_observer
+        self.max_concurrent_runs = max(1, max_concurrent_runs)
         self._terminal_versions: dict[str, tuple[int, bool]] = {}
         self._stop = asyncio.Event()
 
@@ -119,52 +121,83 @@ class Worker:
             reference, _ = await self._terminal_version(run)
             await self.store.fail(self.identity, run.run_id, code, version_ref=reference)
 
+    async def _run_claimed(self, run: ClaimedRun) -> None:
+        try:
+            await self._execute(run)
+        except ExecutionSuspended as exc:
+            # _execute的finally已排空任务；引擎还必须查验真实checkpoint/interrupt。
+            proof_reader = getattr(self.engine, "suspension_proof", None)
+            if proof_reader is None:
+                await self._fail(run, "CHECKPOINT_SUSPENSION_NOT_INSTALLED")
+            else:
+                try:
+                    async with asyncio.timeout(self.checkpoint_timeout_seconds):
+                        proof = SuspensionProof.model_validate(
+                            await proof_reader(run, exc.operation_id)
+                        )
+                    if proof.operation_id != exc.operation_id or proof.run_id != run.run_id:
+                        raise RuntimeFault("CHECKPOINT_SUSPENSION_MISMATCH")
+                    await self.store.park_write(self.identity, proof)
+                except Exception:
+                    await self._fail(run, "CHECKPOINT_SUSPENSION_UNVERIFIED")
+        except ProviderError as exc:
+            await self._fail(run, exc.failure.code.value)
+        except RuntimeFault as exc:
+            await self._fail(run, exc.code)
+        except Exception:
+            # 仅记录关联身份，禁止把异常正文/请求/凭据写入日志。
+            logger.error("run_failed run_id=%s worker_id=%s", run.run_id, self.identity)
+            await self._fail(run, "EXECUTION_FAILED")
+        finally:
+            await self.store.finish_slot(self.identity)
+            self._terminal_versions.pop(run.run_id, None)
+
     async def serve(self) -> None:
         await self.store.register_worker(self.identity)
         drained = False
+        active_tasks: set[asyncio.Task[None]] = set()
         try:
             while not self._stop.is_set():
                 availability = getattr(self.engine, "execution_available", None)
                 if availability is not None and not availability():
                     raise RuntimeFault("EXECUTION_DEPENDENCY_UNAVAILABLE", 503)
                 await self.store.heartbeat(self.identity)
-                run = await self.store.claim(self.identity)
-                if run is None:
+                claimed_any = False
+                while not self._stop.is_set() and len(active_tasks) < self.max_concurrent_runs:
+                    run = await self.store.claim(self.identity)
+                    if run is None:
+                        break
+                    claimed_any = True
+                    if self.max_concurrent_runs == 1:
+                        await self._run_claimed(run)
+                        break
+                    task = asyncio.create_task(self._run_claimed(run))
+                    active_tasks.add(task)
+                    task.add_done_callback(active_tasks.discard)
+                if active_tasks:
+                    done, _ = await asyncio.wait(
+                        active_tasks,
+                        timeout=0.05 if claimed_any else 0.5,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for finished in done:
+                        finished.result()
+                elif not claimed_any:
                     try:
                         await asyncio.wait_for(self._stop.wait(), timeout=0.5)
                     except TimeoutError:
                         pass
-                    continue
-                try:
-                    await self._execute(run)
-                except ExecutionSuspended as exc:
-                    # _execute的finally已排空任务；引擎还必须查验真实checkpoint/interrupt。
-                    proof_reader = getattr(self.engine, "suspension_proof", None)
-                    if proof_reader is None:
-                        await self._fail(run, "CHECKPOINT_SUSPENSION_NOT_INSTALLED")
-                    else:
-                        try:
-                            async with asyncio.timeout(self.checkpoint_timeout_seconds):
-                                proof = SuspensionProof.model_validate(
-                                    await proof_reader(run, exc.operation_id)
-                                )
-                            if proof.operation_id != exc.operation_id or proof.run_id != run.run_id:
-                                raise RuntimeFault("CHECKPOINT_SUSPENSION_MISMATCH")
-                            await self.store.park_write(self.identity, proof)
-                        except Exception:
-                            await self._fail(run, "CHECKPOINT_SUSPENSION_UNVERIFIED")
-                except ProviderError as exc:
-                    await self._fail(run, exc.failure.code.value)
-                except RuntimeFault as exc:
-                    await self._fail(run, exc.code)
-                except Exception:
-                    # 仅记录关联身份，禁止把异常正文/请求/凭据写入日志。
-                    logger.error("run_failed run_id=%s worker_id=%s", run.run_id, self.identity)
-                    await self._fail(run, "EXECUTION_FAILED")
-                await self.store.finish_slot(self.identity)
-                self._terminal_versions.pop(run.run_id, None)
+            if active_tasks:
+                results = await asyncio.gather(*active_tasks, return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
             drained = True
         finally:
+            if active_tasks:
+                for task in active_tasks:
+                    task.cancel()
+                await asyncio.gather(*active_tasks, return_exceptions=True)
             # 数据库异常或外部强制取消保留登记，后续进程不得自动接管。
             if drained:
                 await self.store.release_worker(self.identity)

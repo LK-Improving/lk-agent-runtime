@@ -307,7 +307,7 @@ class PostgresRetrievalRepository:
     async def require_schema(self) -> None:
         async with self.uow.transaction() as conn:
             rows = await (await conn.execute("SELECT version FROM harness_rag.schema_versions ORDER BY version")).fetchall()
-            if [row["version"] for row in rows] not in ([1, 2, 3, 4], [1, 2, 3, 4, 5]):
+            if [row["version"] for row in rows] != [1]:
                 raise RuntimeFault("RETRIEVAL_EXPLICIT_MIGRATION_REQUIRED", 503)
 
     async def authorize_public_read(self, conn: Connection, actor: Principal, run: Row, session: Row) -> None:

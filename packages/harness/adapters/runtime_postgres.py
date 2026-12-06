@@ -54,6 +54,7 @@ class PostgresRuntimeStore:
     retrieval_evidence_authority: Callable[[Connection, Principal, Row, Row], Awaitable[tuple[RetrievalChildEvidence, ...]]] | None = None
     # None仅供旧独立调用方；实际组合根始终设置冻结的已安装manifest集合。
     installed_manifest_hashes: frozenset[str] | None = None
+    max_concurrent_runs: int = 1
 
     def __init__(self, dsn: str, profile: AdmissionProfile) -> None:
         self._uow = PostgresUnitOfWork(dsn)
@@ -541,8 +542,17 @@ class PostgresRuntimeStore:
     async def claim(self, identity: str) -> ClaimedRun | None:
         async with self._transaction() as conn:
             worker = await self._worker(conn, identity)
-            if worker["active_run_id"] or worker["state"] != "idle":
-                raise RuntimeFault("WORKER_SLOT_BUSY")
+            if self.max_concurrent_runs <= 1:
+                if worker["active_run_id"] or worker["state"] != "idle":
+                    raise RuntimeFault("WORKER_SLOT_BUSY")
+            else:
+                active = await self._one(
+                    conn,
+                    "SELECT count(*) AS count FROM harness.runs WHERE owner_id=%s AND status='running'",
+                    (identity,),
+                )
+                if active["count"] >= self.max_concurrent_runs:
+                    return None
             ref = await (
                 await conn.execute(
                     "SELECT run_id,session_id FROM harness.runs WHERE status='queued'"
@@ -551,7 +561,7 @@ class PostgresRuntimeStore:
                         if self.installed_manifest_hashes is not None
                         else ""
                     )
-                    + " ORDER BY created_at,run_id LIMIT 1",
+                    + " ORDER BY created_at,run_id FOR UPDATE SKIP LOCKED LIMIT 1",
                     (sorted(self.installed_manifest_hashes),)
                     if self.installed_manifest_hashes is not None
                     else (),
@@ -898,26 +908,58 @@ class PostgresRuntimeStore:
     async def finish_slot(self, identity: str) -> None:
         async with self._transaction() as conn:
             worker = await self._worker(conn, identity)
-            if worker["active_run_id"]:
-                row = await self._one(
-                    conn,
-                    "SELECT status FROM harness.runs WHERE run_id=%s",
-                    (worker["active_run_id"],),
+            if self.max_concurrent_runs <= 1:
+                if worker["active_run_id"]:
+                    row = await self._one(
+                        conn,
+                        "SELECT status FROM harness.runs WHERE run_id=%s",
+                        (worker["active_run_id"],),
+                    )
+                    if row["status"] in {"running", "queued"}:
+                        raise RuntimeFault("EXECUTION_NOT_DRAINED")
+                await conn.execute(
+                    (
+                        "UPDATE harness.worker_registration SET "
+                        "active_run_id=NULL,state='idle' WHERE singleton AND identity=%s"
+                    ),
+                    (identity,),
                 )
-                if row["status"] in {"running", "queued"}:
-                    raise RuntimeFault("EXECUTION_NOT_DRAINED")
-            await conn.execute(
-                (
-                    "UPDATE harness.worker_registration SET "
-                    "active_run_id=NULL,state='idle' WHERE singleton AND identity=%s"
-                ),
-                (identity,),
-            )
+                return
+            remaining = await (
+                await conn.execute(
+                    "SELECT run_id FROM harness.runs WHERE owner_id=%s AND status='running' "
+                    "ORDER BY execution_started_at,run_id LIMIT 1",
+                    (identity,),
+                )
+            ).fetchone()
+            if remaining is None:
+                await conn.execute(
+                    (
+                        "UPDATE harness.worker_registration SET "
+                        "active_run_id=NULL,state='idle' WHERE singleton AND identity=%s"
+                    ),
+                    (identity,),
+                )
+            else:
+                await conn.execute(
+                    (
+                        "UPDATE harness.worker_registration SET "
+                        "active_run_id=%s,state='running' WHERE singleton AND identity=%s"
+                    ),
+                    (remaining["run_id"], identity),
+                )
 
     async def release_worker(self, identity: str) -> None:
         async with self._transaction() as conn:
             worker = await self._worker(conn, identity)
-            if worker["active_run_id"] is not None:
+            active = await self._one(
+                conn,
+                "SELECT count(*) AS count FROM harness.runs WHERE owner_id=%s AND status='running'",
+                (identity,),
+            )
+            if active["count"] > 0 or (
+                self.max_concurrent_runs <= 1 and worker["active_run_id"] is not None
+            ):
                 raise RuntimeFault("EXECUTION_NOT_DRAINED")
             await conn.execute(
                 "DELETE FROM harness.worker_registration WHERE singleton AND identity=%s",
@@ -940,7 +982,7 @@ class PostgresRuntimeStore:
             ).fetchone()
             return {
                 "database": True,
-                "schema": schema["version"] == 10,
+                "schema": schema["version"] == 1,
                 "worker_registered": worker is not None,
                 "worker_fresh": bool(
                     worker and worker["fresh"] and worker["state"] in {"idle", "running"}

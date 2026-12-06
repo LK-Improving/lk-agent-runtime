@@ -25,16 +25,11 @@ async def migrate_retrieval(root: Path) -> None:
                     "SELECT version FROM harness_rag.schema_versions ORDER BY version"
                 )).fetchall()
                 versions = [row[0] for row in rows]
-                if versions not in ([1], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5]):
+                if versions not in ([], [1]):
                     raise ValueError("可选检索迁移版本不匹配")
             else:
                 versions = []
-            for version, filename in (
-                (1, "0001_retrieval_models.sql"), (2, "0002_ingestion.sql"),
-                (3, "0003_index_snapshots.sql"),
-                (4, "0004_retrieval.sql"),
-                (5, "0005_lifecycle.sql"),
-            ):
+            for version, filename in ((1, "0001_rag.sql"),):
                 if version not in versions:
                     await conn.execute(
                         (root / "migrations/rag" / filename).read_text("utf-8"), prepare=False,

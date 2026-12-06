@@ -163,7 +163,7 @@ def load_model_runtime(
         providers_ref = values.get("HARNESS_MODEL_PROVIDERS_FILE")
         execution_ref = (
             values.get("HARNESS_EXECUTION_PROFILE_FILE")
-            or "examples/execution-profile.example.json"
+            or "config/execution-profile.json"
         )
         # 旧执行profile保留显式外部路径语义；新提供商模式仅接受项目内配置。
         raw = _json_file(root, execution_ref, project_only=bool(providers_ref))
@@ -188,7 +188,7 @@ def load_model_runtime(
                     current = model_values(root)
                     current_ref = (
                         current.get("HARNESS_EXECUTION_PROFILE_FILE")
-                        or "examples/execution-profile.example.json"
+                        or "config/execution-profile.json"
                     )
                     actual = load_qwen_settings(root / ".env", include_retrieval=False)
                     return bool(
@@ -247,7 +247,7 @@ def load_model_runtime(
                 raise ModelConfigurationError("MODEL_CONFIGURATION_CHANGED")
             current_execution_ref = (
                 current.get("HARNESS_EXECUTION_PROFILE_FILE")
-                or "examples/execution-profile.example.json"
+                or "config/execution-profile.json"
             )
             if (
                 current_execution_ref != execution_ref

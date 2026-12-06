@@ -23,8 +23,8 @@ async def serve(root: Path, release_manifest: str | None = None) -> None:
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
     os.environ["LANGSMITH_TRACING"] = "false"
     settings = load_server_settings(root)
-    if settings.environment != "development":
-        raise RuntimeFault("DEVELOPMENT_WORKER_ONLY", 503)
+    if settings.auth_mode == "development" and settings.environment != "development":
+        raise RuntimeFault("DEVELOPMENT_AUTH_NOT_ALLOWED_IN_PRODUCTION", 503)
     identity = uuid4().hex
     expected = read_release(root, release_manifest) if release_manifest else None
     assembly = DevelopmentAssembly(
@@ -46,6 +46,7 @@ async def serve(root: Path, release_manifest: str | None = None) -> None:
             identity=identity,
             checkpoint_timeout_seconds=assembly.profile.checkpoint_verification_timeout_seconds,
             version_observer=assembly.observe_execution_version,
+            max_concurrent_runs=settings.worker_max_concurrent_runs,
         )
         loop = asyncio.get_running_loop()
         previous = {}

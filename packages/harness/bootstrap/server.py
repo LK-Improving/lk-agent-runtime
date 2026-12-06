@@ -2,15 +2,14 @@
 
 import os
 from pathlib import Path
-from typing import Literal, cast
 
 from dotenv import dotenv_values
 from fastapi import FastAPI
 from pydantic import Field, SecretStr
 
-from harness.adapters.development_auth import DevelopmentAuthenticator, LiveDevelopmentAuthenticator
 from harness.adapters.postgres.activation import PostgresReleaseActivation
 from harness.bootstrap.api import create_app
+from harness.bootstrap.auth import build_authenticator
 from harness.bootstrap.observability import langfuse_sink
 from harness.contracts.runtime import AdmissionProfile
 from harness.contracts.retention import RetentionPolicy
@@ -18,17 +17,20 @@ from harness.contracts.specs import Contract
 
 
 class ServerSettings(Contract):
-    agent_profile: Literal["operations", "travel", "judge"] = "operations"
+    agent_profile: str = "assistant"
     rag_enabled: bool = False
     database_dsn: SecretStr
     environment: str = "development"
     auth_mode: str = "development"
-    identity_file: Path
+    identity_file: Path | None = None
+    jwt_secret: SecretStr | None = None
+    jwt_issuer: str | None = None
+    jwt_audience: str | None = None
     admission: AdmissionProfile = Field(default_factory=AdmissionProfile)
-    enable_write_sandbox: bool = False
     retention: RetentionPolicy = Field(default_factory=RetentionPolicy)
     activation_directory: Path | None = None
-    judge_freeze_directory: Path | None = None
+    plugin_modules: tuple[str, ...] = ()
+    worker_max_concurrent_runs: int = Field(default=1, ge=1, le=64)
 
 
 def load_server_settings(root: Path) -> ServerSettings:
@@ -37,49 +39,54 @@ def load_server_settings(root: Path) -> ServerSettings:
     }
     values.update(os.environ)
     dsn = values.get("HARNESS_DATABASE_DSN", "")
+    auth_mode = values.get("HARNESS_AUTH_MODE", "development").strip() or "development"
     identity = values.get("HARNESS_DEV_IDENTITY_FILE", "")
-    if not dsn or not identity:
-        raise ValueError("请在工作区 .env 设置 HARNESS_DATABASE_DSN 和 HARNESS_DEV_IDENTITY_FILE")
+    jwt_secret = values.get("HARNESS_JWT_SECRET", "")
+    if not dsn:
+        raise ValueError("请在工作区 .env 设置 HARNESS_DATABASE_DSN")
+    if auth_mode == "development" and not identity:
+        raise ValueError("development 模式请在工作区 .env 设置 HARNESS_DEV_IDENTITY_FILE")
+    if auth_mode == "jwt" and not jwt_secret:
+        raise ValueError("jwt 模式请在工作区 .env 设置 HARNESS_JWT_SECRET")
     profile = values.get("HARNESS_ADMISSION_PROFILE_FILE")
     admission = AdmissionProfile()
     if profile:
         admission = AdmissionProfile.model_validate_json(
             (root / profile).read_text(encoding="utf-8")
         )
-    selected = values.get("HARNESS_AGENT_PROFILE", "operations")
+    selected = values.get("HARNESS_AGENT_PROFILE", "assistant").strip() or "assistant"
     retention = RetentionPolicy()
     retention_ref = values.get("HARNESS_RETENTION_PROFILE_FILE")
     activation_ref = values.get("HARNESS_ACTIVATION_DIRECTORY")
-    judge_freeze_ref = values.get("HARNESS_JUDGE_FREEZE_DIRECTORY") if selected == "judge" else None
     if retention_ref:
         retention = RetentionPolicy.model_validate_json((root / retention_ref).read_text("utf-8"))
-    if selected not in {"operations", "travel", "judge"}:
-        raise ValueError("HARNESS_AGENT_PROFILE仅支持operations、travel或judge")
-    judge_freeze = (root / judge_freeze_ref).resolve() if judge_freeze_ref else None
-    if judge_freeze is not None and not judge_freeze.is_relative_to(root.resolve()):
-        raise ValueError("Judge 冻结包必须位于当前工作区")
+    if not (root / "config" / "agents" / f"{selected}.json").is_file():
+        raise ValueError(f"未找到 Agent 配置: config/agents/{selected}.json")
+    raw_plugins = values.get("HARNESS_PLUGIN_MODULES", "")
+    plugins = tuple(item.strip() for item in raw_plugins.split(",") if item.strip())
+    max_slots = int(values.get("HARNESS_WORKER_MAX_CONCURRENT_RUNS", "1"))
     return ServerSettings(
-        agent_profile=cast(Literal["operations", "travel", "judge"], selected),
+        agent_profile=selected,
         rag_enabled=values.get("HARNESS_RAG_ENABLED", "false").lower() == "true",
         database_dsn=SecretStr(dsn),
         environment=values.get("HARNESS_ENVIRONMENT", "development"),
-        auth_mode=values.get("HARNESS_AUTH_MODE", "development"),
-        identity_file=(root / identity).resolve(),
+        auth_mode=auth_mode,
+        identity_file=(root / identity).resolve() if identity else None,
+        jwt_secret=SecretStr(jwt_secret) if jwt_secret else None,
+        jwt_issuer=values.get("HARNESS_JWT_ISSUER") or None,
+        jwt_audience=values.get("HARNESS_JWT_AUDIENCE") or None,
         admission=admission,
-        enable_write_sandbox=values.get("HARNESS_ENABLE_WRITE_SANDBOX", "false").lower() == "true",
         retention=retention,
         activation_directory=(root / activation_ref).resolve() if activation_ref else None,
-        judge_freeze_directory=judge_freeze,
+        plugin_modules=plugins,
+        worker_max_concurrent_runs=max_slots,
     )
 
 
 def application() -> FastAPI:
     root = Path.cwd().resolve()
     settings = load_server_settings(root)
-    if settings.auth_mode != "development":
-        raise ValueError("正式身份适配器尚未安装；拒绝回退开发认证")
-    auth = LiveDevelopmentAuthenticator(settings.identity_file, settings.environment)
-    DevelopmentAuthenticator(auth.identities(), environment=settings.environment)
+    auth, _ = build_authenticator(settings)
     from harness.bootstrap.assembly import DevelopmentAssembly
 
     assembly = DevelopmentAssembly(root, owner="api-no-execution", checkpointer=None)

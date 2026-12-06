@@ -89,7 +89,7 @@ async def execute(root: Path, args: argparse.Namespace) -> dict[str, object]:
     repository = PostgresLifecycleRepository(dsn, auth.current)
     async with repository.uow.transaction() as conn:
         versions = await (await conn.execute("SELECT version FROM harness_rag.schema_versions ORDER BY version")).fetchall()
-        if [row["version"] for row in versions] != [1, 2, 3, 4, 5]:
+        if [row["version"] for row in versions] != [1]:
             raise RuntimeFault("CLEANUP_EXPLICIT_MIGRATION_REQUIRED", 503)
     if args.command in {"revoke", "delete"}:
         resource = Resource(knowledge_base_id=args.kb_id, document_id=args.document_id)

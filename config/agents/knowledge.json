@@ -1,0 +1,26 @@
+{
+  "agent_id": "knowledge",
+  "release_id": "knowledge-development@1",
+  "graph_template": "rag_chat",
+  "graph_version": "rag-chat-governed@1",
+  "prompt_ref": "knowledge/system@1",
+  "model_profile_ref": "qwen-answer-model@1",
+  "knowledge_bindings": [
+    {
+      "knowledge_base_id": "example-kb",
+      "snapshot_id": "snapshot-REPLACE_WITH_PUBLISHED_ID",
+      "retrieval_profile_ref": "hybrid-bounded@1"
+    }
+  ],
+  "allowed_tools": [
+    {"name": "retrieve_knowledge", "version": "1", "max_operations_per_run": 1},
+    {"name": "read_artifact", "version": "1", "max_operations_per_run": 4}
+  ],
+  "policy_profile_ref": "knowledge-read-only@1",
+  "budget_profile_ref": "bounded-estimate-standard@1",
+  "memory_profile_ref": "session-only@1",
+  "evaluation_profile_ref": "knowledge-regression@1",
+  "completion_validator_ref": "knowledge.evidence-completion@1",
+  "timeout_profile_ref": "standard-interactive@1",
+  "stream_profile_ref": "answer-no-retry-after-publish@1"
+}
