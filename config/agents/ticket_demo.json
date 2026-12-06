@@ -1,0 +1,21 @@
+{
+  "agent_id": "ticket_demo",
+  "release_id": "ticket_demo-development@1",
+  "graph_template": "bounded_tool_agent",
+  "graph_version": "create-agent-governed@1",
+  "prompt_ref": "ticket_demo/system@1",
+  "model_profile_ref": "qwen-tool-model@1",
+  "knowledge_bindings": [],
+  "allowed_tools": [
+    {"name": "get_ticket", "version": "1", "max_operations_per_run": 4},
+    {"name": "create_ticket", "version": "1", "max_operations_per_run": 1},
+    {"name": "read_artifact", "version": "1", "max_operations_per_run": 4}
+  ],
+  "policy_profile_ref": "ticket-approval-required@1",
+  "budget_profile_ref": "bounded-estimate-standard@1",
+  "memory_profile_ref": "session-only@1",
+  "evaluation_profile_ref": "ticket-regression@1",
+  "completion_validator_ref": "core.default-completion@1",
+  "timeout_profile_ref": "standard-interactive@1",
+  "stream_profile_ref": "answer-no-retry-after-publish@1"
+}

@@ -141,16 +141,18 @@ class DevelopmentAssembly:
                 installed[name] = "not-installed"
         dependencies_match = all(locked.get(name) == actual for name, actual in installed.items())
 
-        # 收集待装配的 Agent 目标（环境变量配置 + 携带 config_path 的业务插件）。
+        # 收集待装配的 Agent 目标（环境变量配置 + 携带 config_path 的业务插件），按真实路径去重。
         targets: list[tuple[str, str, str | None]] = [
             (profile_name, f"config/agents/{profile_name}.json", None)
             for profile_name in self.settings.agent_profiles
         ]
-        seen_agent_paths = {item[1] for item in targets}
+        seen_agent_paths = {(root / item[1]).resolve() for item in targets}
         for plugin in self.plugins:
-            if plugin.agent_id and plugin.config_path and plugin.config_path not in seen_agent_paths:
-                targets.append((plugin.agent_id, plugin.config_path, plugin.prompt_dir))
-                seen_agent_paths.add(plugin.config_path)
+            if plugin.agent_id and plugin.config_path:
+                resolved_path = (root / plugin.config_path).resolve()
+                if resolved_path not in seen_agent_paths:
+                    targets.append((plugin.agent_id, plugin.config_path, plugin.prompt_dir))
+                    seen_agent_paths.add(resolved_path)
 
         # 预读所有 AgentSpec，确定是否有任一 Agent 需要加载 RAG 检索运行时。
         raw_specs: list[tuple[str, str, str | None, bytes, AgentSpec, bool]] = []
@@ -227,6 +229,22 @@ class DevelopmentAssembly:
             plugin_guards: list[TaskGuard] = [
                 p.task_guard for p in scoped_plugins if p.task_guard is not None
             ]
+            plugin_reads: tuple[RegisteredRead, ...] = tuple(
+                tool for plugin in scoped_plugins for tool in plugin.read_tools
+            )
+            read_entries: tuple[RegisteredRead, ...] = (
+                *plugin_reads,
+                registered_artifact_reader(self.artifacts),
+            )
+            if agent_rag:
+                from agent_runtime.knowledge.retrieval import registered_knowledge, require_query
+
+                if self.retrieval is None:
+                    raise RuntimeFault("KNOWLEDGE_RUNTIME_REQUIRED", 503)
+                read_entries = (registered_knowledge(self.retrieval.service), *read_entries)
+                # RAG 必需的 query 守卫与插件自定义守卫组合执行，不得被其他插件静默覆盖。
+                plugin_guards.append(require_query)
+
             task_guard: TaskGuard | None = None
             if plugin_guards:
                 guards_snapshot = tuple(plugin_guards)
@@ -242,22 +260,6 @@ class DevelopmentAssembly:
                         guard(run, spec, args)
 
                 task_guard = _combined_guard
-
-            plugin_reads: tuple[RegisteredRead, ...] = tuple(
-                tool for plugin in scoped_plugins for tool in plugin.read_tools
-            )
-            read_entries: tuple[RegisteredRead, ...] = (
-                *plugin_reads,
-                registered_artifact_reader(self.artifacts),
-            )
-            if agent_rag:
-                from agent_runtime.knowledge.retrieval import registered_knowledge, require_query
-
-                if self.retrieval is None:
-                    raise RuntimeFault("KNOWLEDGE_RUNTIME_REQUIRED", 503)
-                read_entries = (registered_knowledge(self.retrieval.service), *read_entries)
-                if task_guard is None:
-                    task_guard = require_query
 
             write_entries: tuple[RegisteredWrite, ...] = tuple(
                 tool for plugin in scoped_plugins for tool in plugin.write_tools
@@ -526,6 +528,12 @@ class DevelopmentAssembly:
     def has_writes(self) -> bool:
         return any(bundle.writes is not None for bundle in self.registry.bundles)
 
+    def engine_for(self, agent_id: str) -> AgentEngine:
+        engine = self._agent_engines.get(agent_id)
+        if engine is None:
+            raise RuntimeFault("AGENT_NOT_REGISTERED", 503)
+        return engine
+
     def attach_checkpointer(self, checkpointer: Any) -> None:
         for engine in self._agent_engines.values():
             engine.checkpointer = checkpointer
@@ -535,15 +543,21 @@ class DevelopmentAssembly:
     ) -> WriteOperation:
         run_view = await self.store.get_run(actor, run_id)
         agent_id = self._release_to_agent.get(run_view.release_id)
-        writes = self.registry.get(agent_id).writes if agent_id else self.writes
+        if agent_id is None:
+            # 历史发布版本的 Run 通过存储层查询原始 ReleaseManifest 获取真实 agent_id，禁止静默回退到主 Agent。
+            release = await self.store.release_for_run(actor, run_id)
+            agent_id = release.spec.agent_id
+        writes = self.registry.get(agent_id).writes
         if writes is None:
             raise RuntimeFault("RECONCILIATION_ADAPTER_NOT_INSTALLED", 503)
         return await writes.reconcile(actor, run_id, request)
 
     async def authorize_model_context(self, run: ClaimedRun, owner: str) -> None:
         agent_id = run.manifest.spec.agent_id
+        pipeline = self._context_pipelines.get(agent_id)
+        if pipeline is None:
+            raise RuntimeFault("AGENT_NOT_REGISTERED", 503)
         await self.artifacts.authorize_context(run, owner)
-        pipeline = self._context_pipelines.get(agent_id, self.context_pipeline)
         await pipeline.authorize(run, owner)
         knowledge_context = self._knowledge_contexts.get(agent_id)
         if knowledge_context is not None:

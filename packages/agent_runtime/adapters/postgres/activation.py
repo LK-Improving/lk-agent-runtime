@@ -32,18 +32,26 @@ class PostgresReleaseActivation:
         self.observe = observe
         self.current_identity = current_identity
 
+    def _resolve_directory(self, agent_id: str) -> Path:
+        """多 Agent 共存时优先读取 {directory}/{agent_id}/，否则向后兼容单 Agent 平面目录。"""
+        scoped = self.directory / agent_id
+        if scoped.is_dir() and (scoped / "policy.json").is_file():
+            return scoped
+        return self.directory
+
     def _verify(
         self, actor: Principal, agent_id: str, request: ActivationRequest, candidate: ReleaseManifest,
     ) -> tuple[ActivationPolicy, EvaluationContext]:
+        target_dir = self._resolve_directory(agent_id)
         try:
-            policy = ActivationPolicy.model_validate_json(bounded_read(self.directory / "policy.json"))
+            policy = ActivationPolicy.model_validate_json(bounded_read(target_dir / "policy.json"))
             if (policy.tenant_id, policy.application_id, policy.agent_id, policy.report_hash) != (
                 actor.tenant_id, actor.application_id, agent_id, request.report_hash
             ):
                 raise RuntimeFault("ACTIVATION_REPORT_NOT_APPROVED", 403)
-            frozen, blobs = read_freeze(self.directory / "freeze")
-            report = decode(bounded_read(self.directory / "report.json"))
-            collection = decode(bounded_read(self.directory / "collection.json"))
+            frozen, blobs = read_freeze(target_dir / "freeze")
+            report = decode(bounded_read(target_dir / "report.json"))
+            collection = decode(bounded_read(target_dir / "collection.json"))
             if not isinstance(collection, dict) or not isinstance(report, dict):
                 raise ValueError("发布材料必须是 JSON 对象")
             context = verify_report(policy, candidate, frozen, blobs, collection, report)

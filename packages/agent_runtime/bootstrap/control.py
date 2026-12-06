@@ -31,7 +31,12 @@ def operator(root: Path, auth: LiveDevelopmentAuthenticator) -> Principal:
 
 
 async def control(
-    root: Path, action: str, resource: str | None, release_manifest: str | None = None
+    root: Path,
+    action: str,
+    resource: str | None,
+    release_manifest: str | None = None,
+    *,
+    agent_id: str | None = None,
 ) -> None:
     settings = load_server_settings(root)
     store = PostgresRecoveryStore(settings.database_dsn.get_secret_value(), settings.admission)
@@ -44,16 +49,28 @@ async def control(
         assembly = DevelopmentAssembly(
             root, owner="local-control", checkpointer=None, expected_release=expected
         )
-        path = export_release(root, assembly.manifest)
-        print("本地候选快照已生成：" + path.relative_to(root).as_posix())
+        targets = (
+            (assembly.registry.get(agent_id).manifest,)
+            if agent_id
+            else assembly.registry.manifests
+        )
+        for manifest in targets:
+            path = export_release(root, manifest)
+            print("本地候选快照已生成：" + path.relative_to(root).as_posix())
         return
     actor = operator(root, auth)
     if action == "register-candidate":
         assembly = DevelopmentAssembly(
             root, owner="local-control", checkpointer=None, expected_release=expected
         )
-        await assembly.store.register_release(actor, assembly.manifest)
-        print("已注册候选：" + assembly.manifest.spec.release_id)
+        targets = (
+            (assembly.registry.get(agent_id).manifest,)
+            if agent_id
+            else assembly.registry.manifests
+        )
+        for manifest in targets:
+            await assembly.store.register_release(actor, manifest)
+            print("已注册候选：" + manifest.spec.release_id)
         return
     if resource is None:
         raise RuntimeFault("RESOURCE_ID_REQUIRED", 422)
@@ -100,11 +117,12 @@ async def control(
     assembly = DevelopmentAssembly(
         root, owner="local-control", checkpointer=None, expected_release=expected
     )
-    assembly.engine.observed_manifest_hash(run.manifest)
+    engine = assembly.engine_for(run.manifest.spec.agent_id)
+    engine.observed_manifest_hash(run.manifest)
     async with saver(assembly.settings.database_dsn.get_secret_value()) as checkpoint:
-        assembly.engine.checkpointer = checkpoint
-        graph = assembly.engine.graph(run)
-        state = await graph.aget_state(assembly.engine.config(run))
+        engine.checkpointer = checkpoint
+        graph = engine.graph(run)
+        state = await graph.aget_state(engine.config(run))
         proof: JsonSnapshot | None = None
         if state.values:
             if (
@@ -117,7 +135,7 @@ async def control(
                 if len(interrupts) != 1:
                     raise RuntimeFault("AMBIGUOUS_RECOVERY_INTERRUPT")
                 item = interrupts[0]
-                actual = await assembly.engine.suspension_proof(run, item.value["operation_id"])
+                actual = await engine.suspension_proof(run, item.value["operation_id"])
                 proof = JsonSnapshot.capture(actual.model_dump(mode="json"))
             else:
                 proof = JsonSnapshot.capture(
@@ -149,9 +167,18 @@ def main() -> None:
     )
     parser.add_argument("resource", nargs="?")
     parser.add_argument("--release-manifest", help="本工作区内预期发布快照；只比对，不动态安装实现")
+    parser.add_argument("--agent-id", help="多 Agent 模式下指定目标 agent_id（默认操作全部已装配 Agent）")
     args = parser.parse_args()
     try:
-        run(control(Path.cwd().resolve(), args.action, args.resource, args.release_manifest))
+        run(
+            control(
+                Path.cwd().resolve(),
+                args.action,
+                args.resource,
+                args.release_manifest,
+                agent_id=args.agent_id,
+            )
+        )
     except RuntimeFault as exc:
         raise SystemExit(exc.code) from None
 
