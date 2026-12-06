@@ -32,17 +32,18 @@ async def serve(root: Path, release_manifest: str | None = None) -> None:
     )
     if not assembly.model_ready:
         raise RuntimeFault("MODEL_CAPABILITY_OR_CREDENTIAL_NOT_READY", 503)
-    assembly.assert_compatible(assembly.manifest)
+    for manifest in assembly.registry.manifests:
+        assembly.assert_compatible(manifest)
     await assembly.require_optional_schema()
     async with saver(settings.database_dsn.get_secret_value()) as checkpoint:
-        assembly.engine.checkpointer = checkpoint
+        assembly.attach_checkpointer(checkpoint)
         assembly.store.process_identity = current_process()
         health = await assembly.store.health()
         if not health["schema"] or not health["checkpoint"]:
             raise RuntimeFault("EXPLICIT_MIGRATION_REQUIRED", 503)
         worker = Worker(
             assembly.store,
-            assembly.engine,
+            assembly.registry,
             identity=identity,
             checkpoint_timeout_seconds=assembly.profile.checkpoint_verification_timeout_seconds,
             version_observer=assembly.observe_execution_version,

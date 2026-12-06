@@ -10,6 +10,7 @@ from agent_runtime.contracts.failures import ProviderError
 from agent_runtime.contracts.release import ReleaseManifest
 from agent_runtime.contracts.runtime import ClaimedRun, RunEngine, RuntimeFault, RuntimeStore
 from agent_runtime.contracts.writes import ExecutionSuspended, SuspensionProof
+from agent_runtime.runtime.registry import AgentRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ class Worker:
     def __init__(
         self,
         store: RuntimeStore,
-        engine: RunEngine,
+        engine: RunEngine | AgentRegistry,
         *,
         identity: str | None = None,
         checkpoint_timeout_seconds: float = 10,
@@ -27,6 +28,7 @@ class Worker:
     ) -> None:
         self.store = store
         self.engine = engine
+        self._registry: AgentRegistry | None = engine if isinstance(engine, AgentRegistry) else None
         # 每次进程启动必须生成新身份，禁止借同一配置身份接管旧登记。
         self.identity = identity or uuid4().hex
         self.checkpoint_timeout_seconds = checkpoint_timeout_seconds
@@ -34,6 +36,18 @@ class Worker:
         self.max_concurrent_runs = max(1, max_concurrent_runs)
         self._terminal_versions: dict[str, tuple[int, bool]] = {}
         self._stop = asyncio.Event()
+
+    def _resolve_engine(self, run: ClaimedRun) -> RunEngine:
+        if self._registry is not None:
+            return self._registry.engine_for(run.manifest.spec.agent_id)
+        assert not isinstance(self.engine, AgentRegistry)
+        return self.engine
+
+    def _all_engines(self) -> tuple[RunEngine, ...]:
+        if self._registry is not None:
+            return tuple(bundle.engine for bundle in self._registry.bundles)
+        assert not isinstance(self.engine, AgentRegistry)
+        return (self.engine,)
 
     def stop_claiming(self) -> None:
         """停止领取，当前执行与心跳继续到安全退出。"""
@@ -50,13 +64,14 @@ class Worker:
 
     async def _execute(self, run: ClaimedRun) -> None:
         self._terminal_versions.pop(run.run_id, None)
+        engine = self._resolve_engine(run)
         try:
             start_ref = None
             if self.version_observer is not None:
                 start_ref, valid = await self._observe_version(run, "start")
                 if not valid:
                     raise RuntimeFault("EXECUTION_VERSION_UNVERIFIED", 503)
-            observed = self.engine.observed_manifest_hash(run.manifest)
+            observed = engine.observed_manifest_hash(run.manifest)
             if start_ref is None:
                 await self.store.started(self.identity, run, observed)
             else:
@@ -65,7 +80,7 @@ class Worker:
             if self.version_observer is not None:
                 await self._terminal_version(run)
             raise
-        execution = asyncio.create_task(self.engine.execute(run))
+        execution = asyncio.create_task(engine.execute(run))
         monitor = asyncio.create_task(self._monitor(run))
         suspended = False
         try:
@@ -75,7 +90,7 @@ class Worker:
                 await monitor
                 raise RuntimeFault("EXECUTION_MONITOR_STOPPED")
             candidate = await execution
-            before_commit = getattr(self.engine, "before_commit", None)
+            before_commit = getattr(engine, "before_commit", None)
             if before_commit is not None:
                 await before_commit(run, candidate)
             if self.version_observer is None:
@@ -126,7 +141,8 @@ class Worker:
             await self._execute(run)
         except ExecutionSuspended as exc:
             # _execute的finally已排空任务；引擎还必须查验真实checkpoint/interrupt。
-            proof_reader = getattr(self.engine, "suspension_proof", None)
+            engine = self._resolve_engine(run)
+            proof_reader = getattr(engine, "suspension_proof", None)
             if proof_reader is None:
                 await self._fail(run, "CHECKPOINT_SUSPENSION_NOT_INSTALLED")
             else:
@@ -158,9 +174,10 @@ class Worker:
         active_tasks: set[asyncio.Task[None]] = set()
         try:
             while not self._stop.is_set():
-                availability = getattr(self.engine, "execution_available", None)
-                if availability is not None and not availability():
-                    raise RuntimeFault("EXECUTION_DEPENDENCY_UNAVAILABLE", 503)
+                for candidate_engine in self._all_engines():
+                    availability = getattr(candidate_engine, "execution_available", None)
+                    if availability is not None and not availability():
+                        raise RuntimeFault("EXECUTION_DEPENDENCY_UNAVAILABLE", 503)
                 await self.store.heartbeat(self.identity)
                 claimed_any = False
                 while not self._stop.is_set() and len(active_tasks) < self.max_concurrent_runs:

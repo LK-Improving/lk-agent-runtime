@@ -18,6 +18,7 @@ from agent_runtime.contracts.specs import Contract
 
 class ServerSettings(Contract):
     agent_profile: str = "assistant"
+    agent_profiles: tuple[str, ...] = ("assistant",)
     rag_enabled: bool = False
     database_dsn: SecretStr
     environment: str = "development"
@@ -54,19 +55,29 @@ def load_server_settings(root: Path) -> ServerSettings:
         admission = AdmissionProfile.model_validate_json(
             (root / profile).read_text(encoding="utf-8")
         )
-    selected = values.get("HARNESS_AGENT_PROFILE", "assistant").strip() or "assistant"
+    raw_profiles = values.get("HARNESS_AGENT_PROFILES", "").strip()
+    if raw_profiles:
+        profiles = tuple(dict.fromkeys(item.strip() for item in raw_profiles.split(",") if item.strip()))
+    else:
+        selected = values.get("HARNESS_AGENT_PROFILE", "assistant").strip() or "assistant"
+        profiles = (selected,)
+    if not profiles:
+        profiles = ("assistant",)
+    selected = profiles[0]
     retention = RetentionPolicy()
     retention_ref = values.get("HARNESS_RETENTION_PROFILE_FILE")
     activation_ref = values.get("HARNESS_ACTIVATION_DIRECTORY")
     if retention_ref:
         retention = RetentionPolicy.model_validate_json((root / retention_ref).read_text("utf-8"))
-    if not (root / "config" / "agents" / f"{selected}.json").is_file():
-        raise ValueError(f"未找到 Agent 配置: config/agents/{selected}.json")
+    for profile_name in profiles:
+        if not (root / "config" / "agents" / f"{profile_name}.json").is_file():
+            raise ValueError(f"未找到 Agent 配置: config/agents/{profile_name}.json")
     raw_plugins = values.get("HARNESS_PLUGIN_MODULES", "")
     plugins = tuple(item.strip() for item in raw_plugins.split(",") if item.strip())
     max_slots = int(values.get("HARNESS_WORKER_MAX_CONCURRENT_RUNS", "1"))
     return ServerSettings(
         agent_profile=selected,
+        agent_profiles=profiles,
         rag_enabled=values.get("HARNESS_RAG_ENABLED", "false").lower() == "true",
         database_dsn=SecretStr(dsn),
         environment=values.get("HARNESS_ENVIRONMENT", "development"),
@@ -102,7 +113,7 @@ def application() -> FastAPI:
         assembly.store,
         auth.authenticate,
         writes=assembly.store,
-        reconcile=assembly.writes.reconcile if assembly.writes else None,
+        reconcile=assembly.reconcile if assembly.has_writes else None,
         model_ready=lambda: assembly.model_ready,
         artifacts=assembly.artifacts,
         artifact_retention=assembly.artifact_retention,
