@@ -31,7 +31,7 @@ class PostgresArtifacts:
             SELECT receipt,tool_name FROM harness.read_operations
             WHERE run_id=%s AND operation_id=%s AND state='succeeded'
             UNION ALL
-            SELECT receipt,tool_name FROM harness.operations
+            SELECT receipt,tool->>'name' FROM harness.operations
             WHERE run_id=%s AND operation_id=%s AND state='succeeded' AND output_error IS NULL
             """, (run_id, receipt.operation_id, run_id, receipt.operation_id))
         if canonical_hash(row["receipt"]) != canonical_hash(receipt.model_dump(mode="json")):
@@ -179,7 +179,7 @@ class PostgresArtifacts:
                 raise RuntimeFault("CONTEXT_TOOL_RECEIPT_REQUIRED", 422)
             proof = await self.execution._one(conn, """
                 SELECT run_id,tool_name,receipt FROM harness.read_operations WHERE operation_id=%s AND state='succeeded'
-                UNION ALL SELECT run_id,tool_name,receipt FROM harness.operations
+                UNION ALL SELECT run_id,tool->>'name',receipt FROM harness.operations
                 WHERE operation_id=%s AND state='succeeded' AND output_error IS NULL
                 """, (operation_id, operation_id))
             source, session = await self.execution._authorized_run(conn, actor, proof["run_id"], lock=True)
