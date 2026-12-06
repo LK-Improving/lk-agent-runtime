@@ -55,12 +55,11 @@ async def execute(root: Path, args: argparse.Namespace) -> dict[str, object]:
     if config_path.stat().st_size > 65536:
         raise RuntimeFault("INGESTION_CONFIGURATION_TOO_LARGE", 503)
     config = IngestionConfiguration.model_validate_json(config_path.read_text("utf-8"))
+    from agent_runtime.adapters.development_auth import LiveDevelopmentAuthenticator
     from agent_runtime.adapters.ingestion_postgres import PostgresIngestionRepository
     from agent_runtime.adapters.ingestion_sources import LocalSourceStore
     from agent_runtime.adapters.ingestion_text import IsolatedTextParser
     from agent_runtime.ingestion.pipeline import IngestionService
-
-    from agent_runtime.adapters.development_auth import LiveDevelopmentAuthenticator
 
     identity_ref = values.get("HARNESS_DEV_IDENTITY_FILE", "")
     if not identity_ref or values.get("HARNESS_AUTH_MODE", "development") != "development":

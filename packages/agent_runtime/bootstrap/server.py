@@ -11,8 +11,8 @@ from agent_runtime.adapters.postgres.activation import PostgresReleaseActivation
 from agent_runtime.bootstrap.api import create_app
 from agent_runtime.bootstrap.auth import build_authenticator
 from agent_runtime.bootstrap.observability import langfuse_sink
-from agent_runtime.contracts.runtime import AdmissionProfile
 from agent_runtime.contracts.retention import RetentionPolicy
+from agent_runtime.contracts.runtime import AdmissionProfile
 from agent_runtime.contracts.specs import Contract
 
 

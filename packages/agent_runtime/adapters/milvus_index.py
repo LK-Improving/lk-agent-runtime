@@ -13,7 +13,14 @@ import anyio
 from pydantic import SecretStr
 
 from agent_runtime.contracts.hashing import canonical_hash
-from agent_runtime.contracts.indexing import IndexBinding, IndexJob, IndexMember, IndexReadiness, member_hash, sample_members
+from agent_runtime.contracts.indexing import (
+    IndexBinding,
+    IndexJob,
+    IndexMember,
+    IndexReadiness,
+    member_hash,
+    sample_members,
+)
 from agent_runtime.contracts.retrieval_models import Vector
 from agent_runtime.contracts.runtime import RuntimeFault
 

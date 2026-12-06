@@ -1,14 +1,14 @@
 """以不可变规范 JSON 文本保存深快照，不共享调用方嵌套字典或列表。"""
 
 import json
-from typing import Self
+from typing import Any, Self, cast
 
 from pydantic import Field, JsonValue, TypeAdapter, model_validator
 
 from agent_runtime.contracts.hashing import canonical_hash, canonical_json
 from agent_runtime.contracts.specs import Contract
 
-_JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+_JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(cast(Any, JsonValue))
 
 
 class JsonSnapshot(Contract):

@@ -1,9 +1,20 @@
 """复核 Judge 运行和固定输入；不派发模型调用。"""
 
-from agent_runtime.contracts.evaluation import EvaluationCase, EvaluationFreeze, GatePolicy, JudgePolicy
+from agent_runtime.contracts.evaluation import (
+    EvaluationCase,
+    EvaluationFreeze,
+    GatePolicy,
+    JudgePolicy,
+)
 from agent_runtime.contracts.evaluation_gates import (
-    GateCheck, JudgeExecutionEvidence, JudgeInput, JudgeModelEnvelope, JudgeOutput, JudgeReceipt,
-    JudgeSourceMaterial, RunGateEvidence,
+    GateCheck,
+    JudgeExecutionEvidence,
+    JudgeInput,
+    JudgeModelEnvelope,
+    JudgeOutput,
+    JudgeReceipt,
+    JudgeSourceMaterial,
+    RunGateEvidence,
 )
 from agent_runtime.contracts.events import RuntimeEvent
 from agent_runtime.contracts.hashing import canonical_hash, canonical_json
@@ -151,7 +162,7 @@ def judge_execution_check(
     except (TypeError, ValueError):
         return GateCheck(gate="judge", outcome="failed", reasons=("judge_input_mismatch",))
 
-    version_input = {
+    version_input: dict[str, object] = {
         "candidate_manifest": actual.model_dump(mode="json"),
         "evaluation_context": judge_context.model_dump(mode="json"),
         "gate_policy_version": judge_context.gate_policy_version,

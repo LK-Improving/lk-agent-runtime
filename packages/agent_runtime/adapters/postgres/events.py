@@ -5,7 +5,12 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from agent_runtime.adapters.postgres.connection import Connection, observes_event, one, remember_observation
+from agent_runtime.adapters.postgres.connection import (
+    Connection,
+    observes_event,
+    one,
+    remember_observation,
+)
 from agent_runtime.contracts.events import RuntimeEvent
 from agent_runtime.contracts.runtime import AnswerCandidate, RuntimeFault
 

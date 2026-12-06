@@ -4,8 +4,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
-from agent_runtime.context.projection import project_model_messages
 from agent_runtime.context.boundary import require_memory_boundary
+from agent_runtime.context.projection import project_model_messages
 from agent_runtime.contracts.context import ContextBuilder, ModelCallPurpose
 from agent_runtime.contracts.execution import ExecutionLedger, ExecutionProfile
 from agent_runtime.contracts.failures import ProviderError

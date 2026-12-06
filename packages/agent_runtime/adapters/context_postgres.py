@@ -7,11 +7,17 @@ from typing import TYPE_CHECKING, cast
 
 from agent_runtime.adapters.artifacts_postgres import PostgresArtifacts
 from agent_runtime.adapters.postgres.connection import Connection
-from agent_runtime.context.pipeline import summary_messages
 from agent_runtime.context.boundary import require_memory_boundary
+from agent_runtime.context.pipeline import summary_messages
 from agent_runtime.context.projection import project_model_messages
 from agent_runtime.contracts.artifacts import ArtifactProfile
-from agent_runtime.contracts.context import ContextProfile, ContextSnapshot, ContextTurn, ModelCallPurpose, source_hash
+from agent_runtime.contracts.context import (
+    ContextProfile,
+    ContextSnapshot,
+    ContextTurn,
+    ModelCallPurpose,
+    source_hash,
+)
 from agent_runtime.contracts.runtime import ClaimedRun, RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
 from agent_runtime.contracts.state import TaskState

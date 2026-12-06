@@ -11,8 +11,8 @@ from pydantic import (
     model_validator,
 )
 
-from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.evaluation_contexts import EvaluationLimits
+from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.snapshots import JsonSnapshot
 from agent_runtime.contracts.specs import AgentSpec, Contract, Identifier, PositiveLimit
 

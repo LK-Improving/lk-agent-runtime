@@ -5,17 +5,25 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import AwareDatetime, Field, JsonValue, field_serializer
 
-from agent_runtime.contracts.hashing import RunRequest
-from agent_runtime.contracts.evaluation_contexts import EvaluationAdmission, EvaluationLimits, EvaluationRevocationRequest
+from agent_runtime.contracts.evaluation_contexts import (
+    EvaluationAdmission,
+    EvaluationLimits,
+    EvaluationRevocationRequest,
+)
 from agent_runtime.contracts.evaluation_versions import ExecutionVersion
+from agent_runtime.contracts.hashing import RunRequest
 from agent_runtime.contracts.release import EvaluationContext, ReleaseManifest
 from agent_runtime.contracts.snapshots import JsonSnapshot
 from agent_runtime.contracts.specs import Contract, Identifier, PositiveLimit
 from agent_runtime.contracts.state import TaskState, ValidationReport
 
 if TYPE_CHECKING:
+    from agent_runtime.contracts.evaluation_gates import (
+        JudgeModelResponse,
+        JudgeSourceMaterial,
+        RunGateEvidence,
+    )
     from agent_runtime.contracts.writes import SuspensionProof
-    from agent_runtime.contracts.evaluation_gates import JudgeModelResponse, JudgeSourceMaterial, RunGateEvidence
 
 
 class Principal(Contract):

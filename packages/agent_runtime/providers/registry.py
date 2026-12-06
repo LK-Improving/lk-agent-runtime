@@ -4,7 +4,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from agent_runtime.contracts.providers import ModelCatalog, ModelDescriptor, ModelTask, ProviderDefinition
+from agent_runtime.contracts.providers import (
+    ModelCatalog,
+    ModelDescriptor,
+    ModelTask,
+    ProviderDefinition,
+)
 
 
 class ProviderResolutionError(ValueError):

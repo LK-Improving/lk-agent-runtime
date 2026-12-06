@@ -9,7 +9,12 @@ from psycopg.types.json import Jsonb
 from agent_runtime.adapters.postgres.connection import Connection, Row
 from agent_runtime.adapters.runtime_postgres import PostgresRuntimeStore
 from agent_runtime.contracts.hashing import canonical_hash, checkpoint_thread_id
-from agent_runtime.contracts.retention import CleanupCopies, CleanupRequest, CleanupView, RetentionPolicy
+from agent_runtime.contracts.retention import (
+    CleanupCopies,
+    CleanupRequest,
+    CleanupView,
+    RetentionPolicy,
+)
 from agent_runtime.contracts.runtime import Principal, RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
 

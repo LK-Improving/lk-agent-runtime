@@ -9,7 +9,12 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from agent_runtime.adapters.evaluation_files import append_record, bounded_read, read_freeze, write_freeze
+from agent_runtime.adapters.evaluation_files import (
+    append_record,
+    bounded_read,
+    read_freeze,
+    write_freeze,
+)
 from agent_runtime.adapters.evaluation_http import HTTPEvaluationAPI
 from agent_runtime.contracts.evaluation import GatePolicy
 from agent_runtime.contracts.evaluation_contexts import EvaluationLimits

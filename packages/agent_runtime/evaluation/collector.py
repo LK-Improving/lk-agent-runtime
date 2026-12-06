@@ -2,9 +2,14 @@
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
-from agent_runtime.contracts.evaluation import CollectionFault, EvaluationAPI, EvaluationCase, EvaluationFreeze
+from agent_runtime.contracts.evaluation import (
+    CollectionFault,
+    EvaluationAPI,
+    EvaluationCase,
+    EvaluationFreeze,
+)
 from agent_runtime.contracts.evaluation_contexts import EvaluationLimits
 from agent_runtime.contracts.evaluation_gates import RunGateEvidence
 from agent_runtime.contracts.hashing import RunRequest, canonical_hash
@@ -59,7 +64,7 @@ async def collect(
         context = await api.create_context(EvaluationRequest(
             candidate_release_id=candidate.spec.release_id, dataset_hash=frozen.dataset_hash,
             gate_policy_version=gate_version, resource_scopes=resource_scopes,
-            expires_at=datetime.now(timezone.utc) + timedelta(seconds=lifetime_seconds),
+            expires_at=datetime.now(UTC) + timedelta(seconds=lifetime_seconds),
             limits=selected_limits,
         ))
         await record({"phase": "context_created", "context": context.model_dump(mode="json")})

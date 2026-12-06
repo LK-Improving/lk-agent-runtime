@@ -2,7 +2,11 @@
 
 from datetime import datetime, timedelta
 
-from agent_runtime.contracts.artifacts import ArtifactRetentionFacts, ArtifactRetentionPolicy, ArtifactRetentionView
+from agent_runtime.contracts.artifacts import (
+    ArtifactRetentionFacts,
+    ArtifactRetentionPolicy,
+    ArtifactRetentionView,
+)
 
 
 def retention_view(*, artifact_ref: str, facts: ArtifactRetentionFacts,

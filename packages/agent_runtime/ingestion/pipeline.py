@@ -8,8 +8,13 @@ import anyio
 
 from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.ingestion import (
-    DocumentParser, IngestionJob, IngestionProfile, IngestionRepository,
-    SourceRef, SourceStore, Upload,
+    DocumentParser,
+    IngestionJob,
+    IngestionProfile,
+    IngestionRepository,
+    SourceRef,
+    SourceStore,
+    Upload,
 )
 from agent_runtime.contracts.runtime import Principal, RuntimeFault
 

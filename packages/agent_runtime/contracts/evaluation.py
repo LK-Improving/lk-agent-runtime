@@ -5,12 +5,12 @@ from typing import Literal, Protocol, Self
 
 from pydantic import Field, JsonValue, model_validator
 
-from agent_runtime.contracts.hashing import canonical_hash
-from agent_runtime.contracts.specs import Contract, Identifier
 from agent_runtime.contracts.events import RuntimeEvent
-from agent_runtime.contracts.hashing import RunRequest
-from agent_runtime.contracts.runtime import EvaluationRequest, RunView, SessionRequest
+from agent_runtime.contracts.hashing import RunRequest, canonical_hash
 from agent_runtime.contracts.release import EvaluationContext
+from agent_runtime.contracts.runtime import EvaluationRequest, RunView, SessionRequest
+from agent_runtime.contracts.specs import Contract, Identifier
+
 
 class EvaluationAPI(Protocol):
     async def create_context(self, request: EvaluationRequest) -> EvaluationContext: ...

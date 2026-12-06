@@ -3,7 +3,12 @@
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from agent_runtime.contracts.evaluation import EvaluationFreeze, GatePolicy, JudgePolicy, MetricPolicy
+from agent_runtime.contracts.evaluation import (
+    EvaluationFreeze,
+    GatePolicy,
+    JudgePolicy,
+    MetricPolicy,
+)
 from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.release import EvaluationContext, ReleaseManifest
 from agent_runtime.evaluation.assets import cases, decode

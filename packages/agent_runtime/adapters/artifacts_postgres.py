@@ -9,13 +9,13 @@ from uuid import uuid4
 from agent_runtime.adapters.execution_postgres import PostgresExecutionStore
 from agent_runtime.adapters.postgres.connection import Connection, Row
 from agent_runtime.context.artifacts import artifact_text, page_text
+from agent_runtime.context.projection import project_model_messages
 from agent_runtime.contracts.artifacts import ArtifactPage, ArtifactProfile, ArtifactRead
 from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.release import ReleaseManifest
 from agent_runtime.contracts.runtime import ClaimedRun, Principal, RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
 from agent_runtime.contracts.state import ReceiptState, ToolReceipt
-from agent_runtime.context.projection import project_model_messages
 
 
 class PostgresArtifacts:
@@ -36,7 +36,7 @@ class PostgresArtifacts:
             """, (run_id, receipt.operation_id, run_id, receipt.operation_id))
         if canonical_hash(row["receipt"]) != canonical_hash(receipt.model_dump(mode="json")):
             raise RuntimeFault("ARTIFACT_RECEIPT_MISMATCH", 409)
-        return row["tool_name"] == "read_artifact"
+        return bool(row["tool_name"] == "read_artifact")
 
     async def _authorized(self, conn: Connection, actor: Principal, session_id: str,
                           request: ArtifactRead) -> Row:

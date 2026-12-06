@@ -4,8 +4,8 @@ from typing import Literal, Protocol
 
 from pydantic import AwareDatetime, Field
 
-from agent_runtime.contracts.runtime import Principal
 from agent_runtime.contracts.providers import Digest
+from agent_runtime.contracts.runtime import Principal
 from agent_runtime.contracts.snapshots import JsonSnapshot
 from agent_runtime.contracts.specs import Contract, Identifier
 

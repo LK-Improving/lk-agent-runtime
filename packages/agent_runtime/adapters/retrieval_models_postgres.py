@@ -1,17 +1,22 @@
 """可选检索模型持久账本；短事务预留、成功重读、未知/失败禁止自动重发。"""
 
-from pydantic import TypeAdapter
+from typing import Any, cast
+
 from psycopg.types.json import Jsonb
+from pydantic import TypeAdapter
 
 from agent_runtime.adapters.postgres.connection import PostgresUnitOfWork
 from agent_runtime.contracts.hashing import canonical_json
 from agent_runtime.contracts.retrieval_models import (
-    PreparedRetrievalCall, RetrievalLimits, RetrievalReservation, RetrievalResult,
+    PreparedRetrievalCall,
+    RetrievalLimits,
+    RetrievalReservation,
+    RetrievalResult,
 )
 from agent_runtime.contracts.runtime import RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
 
-_RESULT: TypeAdapter[RetrievalResult] = TypeAdapter(RetrievalResult)
+_RESULT: TypeAdapter[RetrievalResult] = TypeAdapter(cast(Any, RetrievalResult))
 
 
 class PostgresRetrievalLedger:

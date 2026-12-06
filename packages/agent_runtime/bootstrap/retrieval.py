@@ -13,8 +13,8 @@ from agent_runtime.contracts.specs import Contract
 
 if TYPE_CHECKING:
     from agent_runtime.adapters.execution_postgres import PostgresExecutionStore
-    from agent_runtime.retrieval.pipeline import RetrievalService
     from agent_runtime.adapters.retrieval_postgres import PostgresRetrievalRepository
+    from agent_runtime.retrieval.pipeline import RetrievalService
 
 
 class RetrievalPipelineConfiguration(Contract):

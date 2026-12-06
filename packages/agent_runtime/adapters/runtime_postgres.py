@@ -7,25 +7,31 @@ from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
-from pydantic import JsonValue
 from psycopg.types.json import Jsonb
+from pydantic import JsonValue
 
 from agent_runtime.adapters.postgres.connection import Connection, PostgresUnitOfWork, Row, one
-from agent_runtime.adapters.postgres.events import PostgresEventJournal
-from agent_runtime.adapters.postgres.evaluations import PostgresEvaluationContexts
 from agent_runtime.adapters.postgres.evaluation_evidence import PostgresEvaluationEvidence
+from agent_runtime.adapters.postgres.evaluations import PostgresEvaluationContexts
+from agent_runtime.adapters.postgres.events import PostgresEventJournal
 from agent_runtime.adapters.postgres.lifecycle import PostgresRunLifecycle
 from agent_runtime.adapters.postgres.mapping import run_view
 from agent_runtime.adapters.postgres.queries import PostgresEvidenceQueries
 from agent_runtime.context.boundary import require_memory_boundary
-from agent_runtime.contracts.events import RuntimeEvent
-from agent_runtime.contracts.observability import ObservationSink
-from agent_runtime.contracts.evaluation_contexts import EvaluationRevocationRequest
-from agent_runtime.contracts.evaluation_gates import JudgeModelResponse, JudgeSourceMaterial, RetrievalChildEvidence, RunGateEvidence
-from agent_runtime.contracts.evaluation_versions import ExecutionVersion
 from agent_runtime.contracts.context import ContextProfile, SummaryCommitProfile
+from agent_runtime.contracts.evaluation_contexts import EvaluationRevocationRequest
+from agent_runtime.contracts.evaluation_gates import (
+    JudgeModelResponse,
+    JudgeSourceMaterial,
+    RetrievalChildEvidence,
+    RunGateEvidence,
+)
+from agent_runtime.contracts.evaluation_versions import ExecutionVersion
+from agent_runtime.contracts.events import RuntimeEvent
 from agent_runtime.contracts.hashing import RunRequest, canonical_hash
+from agent_runtime.contracts.observability import ObservationSink
 from agent_runtime.contracts.release import EvaluationContext, ReleaseManifest
+from agent_runtime.contracts.retention import RetentionPolicy
 from agent_runtime.contracts.runtime import (
     AdmissionProfile,
     AnswerCandidate,
@@ -38,7 +44,6 @@ from agent_runtime.contracts.runtime import (
     SessionRequest,
 )
 from agent_runtime.contracts.snapshots import JsonSnapshot
-from agent_runtime.contracts.retention import RetentionPolicy
 
 
 class PostgresRuntimeStore:

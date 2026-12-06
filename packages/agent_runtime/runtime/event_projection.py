@@ -4,8 +4,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from agent_runtime.contracts.events import (
-    AnswerDeltaPayload, AnswerInvalidatedPayload, AnswerStartedPayload, RunAcceptedPayload,
-    RunCompletedPayload, RuntimeEvent, RunTerminatedPayload,
+    AnswerDeltaPayload,
+    AnswerInvalidatedPayload,
+    AnswerStartedPayload,
+    RunAcceptedPayload,
+    RunCompletedPayload,
+    RunTerminatedPayload,
+    RuntimeEvent,
 )
 from agent_runtime.contracts.hashing import canonical_hash
 

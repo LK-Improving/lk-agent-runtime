@@ -4,7 +4,11 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
-from agent_runtime.contracts.evaluation_gates import ExternalObservation, JudgeExecutionEvidence, JudgeReceipt
+from agent_runtime.contracts.evaluation_gates import (
+    ExternalObservation,
+    JudgeExecutionEvidence,
+    JudgeReceipt,
+)
 from agent_runtime.contracts.evaluation_metrics import Digest, MetricObservation
 from agent_runtime.contracts.specs import Contract, Identifier
 

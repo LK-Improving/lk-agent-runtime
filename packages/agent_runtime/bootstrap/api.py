@@ -13,10 +13,15 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agent_runtime.contracts.activation import ActivationRequest
-from agent_runtime.contracts.artifacts import ArtifactDeletionRequest, ArtifactRead, ArtifactReader, ArtifactRetention
+from agent_runtime.contracts.artifacts import (
+    ArtifactDeletionRequest,
+    ArtifactRead,
+    ArtifactReader,
+    ArtifactRetention,
+)
+from agent_runtime.contracts.evaluation_contexts import EvaluationRevocationRequest
 from agent_runtime.contracts.hashing import RunRequest
 from agent_runtime.contracts.release import ReleaseManifest
-from agent_runtime.contracts.evaluation_contexts import EvaluationRevocationRequest
 from agent_runtime.contracts.retention import CleanupRequest, RetentionManager
 from agent_runtime.contracts.runtime import (
     CancelRequest,

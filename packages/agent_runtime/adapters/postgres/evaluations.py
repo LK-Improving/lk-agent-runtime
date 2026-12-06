@@ -4,8 +4,8 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
-from pydantic import JsonValue
 from psycopg.types.json import Jsonb
+from pydantic import JsonValue
 
 from agent_runtime.adapters.postgres.connection import Connection, Row
 from agent_runtime.contracts.evaluation_contexts import EvaluationRevocationRequest

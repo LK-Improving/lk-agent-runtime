@@ -39,7 +39,7 @@ class ConfiguredCopies:
 
 async def execute(root: Path, args: argparse.Namespace) -> dict[str, object]:
     settings = load_server_settings(root)
-    if settings.auth_mode != "development":
+    if settings.auth_mode != "development" or settings.identity_file is None:
         raise RuntimeFault("RETENTION_AUTH_NOT_INSTALLED", 503)
     auth = LiveDevelopmentAuthenticator(settings.identity_file, settings.environment)
     values = model_values(root)

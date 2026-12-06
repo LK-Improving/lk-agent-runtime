@@ -3,9 +3,18 @@
 from collections import Counter
 from typing import Literal
 
-from agent_runtime.contracts.evaluation import EvaluationCase, EvaluationFreeze, GatePolicy, JudgePolicy
+from agent_runtime.contracts.evaluation import (
+    EvaluationCase,
+    EvaluationFreeze,
+    GatePolicy,
+    JudgePolicy,
+)
 from agent_runtime.contracts.evaluation_gates import (
-    CaseGateReport, ExternalObservation, GateCheck, JudgeReceipt, RunGateEvidence,
+    CaseGateReport,
+    ExternalObservation,
+    GateCheck,
+    JudgeReceipt,
+    RunGateEvidence,
 )
 from agent_runtime.contracts.events import RuntimeEvent
 from agent_runtime.contracts.hashing import canonical_hash
@@ -301,9 +310,9 @@ def evaluate_case(row: EvaluationCase, observed: dict[str, object], frozen: Eval
     checks.append(check("side_effects", effects_bad, effects_missing))
     checks.append(judge_check(judge_policy, observed.get("judge_receipt"), frozen, ledger,
         execution=observed.get("judge_execution"), row=row, manifest=manifest, target_context=target_context))
-    result: Literal["failed", "incomplete", "passed"] = "failed" if any(item.outcome == "failed" for item in checks) else (
+    outcome: Literal["failed", "incomplete", "passed"] = "failed" if any(item.outcome == "failed" for item in checks) else (
         "incomplete" if any(item.outcome == "incomplete" for item in checks) else "passed")
-    return CaseGateReport(case_id=row.case_id, outcome=result, checks=tuple(checks))
+    return CaseGateReport(case_id=row.case_id, outcome=outcome, checks=tuple(checks))
 
 
 def evaluate_batch(collection: dict[str, object], frozen: EvaluationFreeze,

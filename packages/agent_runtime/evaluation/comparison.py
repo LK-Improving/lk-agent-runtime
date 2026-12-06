@@ -14,8 +14,14 @@ def _score_change(current: object, baseline: object) -> dict[str, object] | None
             or current.get("missing") != 0 or baseline.get("missing") != 0):
         return None
     current_mean, baseline_mean = current.get("mean"), baseline.get("mean")
-    if (type(current_mean) not in (int, float) or type(baseline_mean) not in (int, float)
-            or not math.isfinite(current_mean) or not math.isfinite(baseline_mean)):
+    if (
+        isinstance(current_mean, bool)
+        or not isinstance(current_mean, int | float)
+        or isinstance(baseline_mean, bool)
+        or not isinstance(baseline_mean, int | float)
+        or not math.isfinite(current_mean)
+        or not math.isfinite(baseline_mean)
+    ):
         return None
     return {"baseline": baseline_mean, "candidate": current_mean,
             "delta": current_mean - baseline_mean, "n": count}

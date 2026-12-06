@@ -7,11 +7,20 @@ import anyio
 
 from agent_runtime.contracts.hashing import canonical_json
 from agent_runtime.contracts.indexing import (
-    DualIndexBackend, GovernedEmbedding, IndexBinding, IndexJob, IndexMember, IndexRepository,
-    IndexRequest, sample_members,
+    DualIndexBackend,
+    GovernedEmbedding,
+    IndexBinding,
+    IndexJob,
+    IndexMember,
+    IndexRepository,
+    IndexRequest,
+    sample_members,
 )
 from agent_runtime.contracts.retrieval_models import (
-    EmbeddingRequest, RetrievalLimits, RetrievalModelProfile, Vector,
+    EmbeddingRequest,
+    RetrievalLimits,
+    RetrievalModelProfile,
+    Vector,
 )
 from agent_runtime.contracts.runtime import Principal, RuntimeFault
 

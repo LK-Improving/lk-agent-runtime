@@ -11,10 +11,20 @@ from agent_runtime.adapters.ingestion_postgres import PostgresIngestionRepositor
 from agent_runtime.adapters.postgres.connection import Connection, PostgresUnitOfWork, Row
 from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.indexing import (
-    IndexBinding, IndexJob, IndexMember, IndexReadiness, IndexRequest, KnowledgeSnapshot,
-    member_hash, sample_members,
+    IndexBinding,
+    IndexJob,
+    IndexMember,
+    IndexReadiness,
+    IndexRequest,
+    KnowledgeSnapshot,
+    member_hash,
+    sample_members,
 )
-from agent_runtime.contracts.retrieval_models import EmbeddingRequest, RetrievalPayload, RetrievalScope
+from agent_runtime.contracts.retrieval_models import (
+    EmbeddingRequest,
+    RetrievalPayload,
+    RetrievalScope,
+)
 from agent_runtime.contracts.runtime import Principal, RuntimeFault
 
 

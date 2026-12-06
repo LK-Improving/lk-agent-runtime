@@ -110,6 +110,8 @@ class PostgresLifecycleRepository:
         counts = await (await conn.execute("SELECT count(*) AS total, count(*) FILTER(WHERE state IN "
             "('succeeded','retained')) AS done, count(*) FILTER(WHERE state='retained') AS retained "
             "FROM harness_rag.cleanup_steps WHERE job_id=%s", (row["job_id"],))).fetchone()
+        if counts is None:
+            raise RuntimeFault("CLEANUP_JOB_NOT_FOUND", 404)
         return CleanupJob(job_id=row["job_id"], knowledge_base_id=row["knowledge_base_id"], document_id=row["document_id"],
             state=row["state"], succeeded_steps=counts["done"], total_steps=counts["total"],
             retained_sources=counts["retained"], reason=row["reason"])
@@ -121,6 +123,8 @@ class PostgresLifecycleRepository:
     async def _blocked(self, conn: Connection, job: Row) -> str | None:
         scope = (job["tenant_id"], job["application_id"], job["knowledge_base_id"])
         clock = await (await conn.execute("SELECT clock_timestamp() AS now")).fetchone()
+        if clock is None:
+            raise RuntimeFault("DATABASE_CLOCK_UNAVAILABLE", 500)
         if clock["now"] < job["retain_until"]:
             return "RETENTION_WINDOW"
         hold = await (await conn.execute("SELECT 1 FROM harness_rag.retention_holds WHERE tenant_id=%s "
@@ -202,6 +206,8 @@ class PostgresLifecycleRepository:
                         continue
                 claimed = await (await conn.execute("UPDATE harness_rag.cleanup_steps SET state='running',attempts=attempts+1,"
                     "error_code=NULL,updated_at=clock_timestamp() WHERE step_id=%s RETURNING attempts", (step["step_id"],))).fetchone()
+                if claimed is None:
+                    raise RuntimeFault("CLEANUP_ATTEMPT_CONFLICT", 409)
                 await self._state(conn, job, "pending", None)
                 await self._audit(conn, actor, job["knowledge_base_id"], "cleanup_dispatch", step["step_id"],
                                   {"attempt": claimed["attempts"], "kind": step["kind"]})
@@ -223,7 +229,11 @@ class PostgresLifecycleRepository:
         async with self.uow.transaction() as conn:
             job = await self._attempt(conn, actor, step)
             if step.kind == "source":
-                await self._release_source(conn, job, step.target.as_object()["source"]["object_id"])
+                source_obj = step.target.as_object().get("source")
+                object_id = source_obj.get("object_id") if isinstance(source_obj, dict) else None
+                if not isinstance(object_id, str):
+                    raise RuntimeFault("CLEANUP_TARGET_INVALID", 422)
+                await self._release_source(conn, job, object_id)
             if step.kind == "postgres":
                 reason = await self._blocked(conn, job)
                 if reason:

@@ -8,7 +8,7 @@ from agent_runtime.contracts.hashing import canonical_hash, canonical_json
 from agent_runtime.contracts.retrieval import KnowledgeRetrieval, RetrievalQuery, RetrievalResult
 from agent_runtime.contracts.runtime import ClaimedRun, Principal, RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
-from agent_runtime.contracts.specs import Contract, ToolSpec
+from agent_runtime.contracts.specs import Contract, CostSpec, Effect, ToolSpec
 from agent_runtime.contracts.state import ReceiptState, ToolReceipt
 from agent_runtime.tools.reads import RegisteredRead
 
@@ -66,10 +66,10 @@ def registered_knowledge(service: KnowledgeRetrieval) -> RegisteredRead:
             await service.authorize_result(run.principal, owner, run.run_id, result)
 
     spec = ToolSpec(
-        name="retrieve_knowledge", version="1", handler_ref="harness.knowledge.retrieve@1", effect="read",
+        name="retrieve_knowledge", version="1", handler_ref="harness.knowledge.retrieve@1", effect=Effect.READ,
         input_schema=KnowledgeInput.model_json_schema(), output_schema=KnowledgeOutput.model_json_schema(),
         authorization_policy_ref="knowledge-run-snapshot@1", timeout_ms=125000,
-        cost={"billable": True}, sensitive_fields=("query", "results.evidence.body"),
+        cost=CostSpec(billable=True), sensitive_fields=("query", "results.evidence.body"),
     )
     return RegisteredRead(spec=JsonSnapshot.capture(spec.model_dump(mode="json")), input_type=KnowledgeInput,
                            output_type=KnowledgeOutput, handler=forbidden,

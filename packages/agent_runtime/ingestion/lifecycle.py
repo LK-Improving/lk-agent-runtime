@@ -4,7 +4,12 @@ import asyncio
 
 import anyio
 
-from agent_runtime.contracts.knowledge_lifecycle import CleanupJob, CleanupRepository, IndexCleanup, SourceCleanup
+from agent_runtime.contracts.knowledge_lifecycle import (
+    CleanupJob,
+    CleanupRepository,
+    IndexCleanup,
+    SourceCleanup,
+)
 from agent_runtime.contracts.runtime import Principal, RuntimeFault
 
 

@@ -8,10 +8,10 @@ from pathlib import Path
 
 import anyio
 
+from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.ingestion import SourceRef
 from agent_runtime.contracts.runtime import RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
-from agent_runtime.contracts.hashing import canonical_hash
 
 
 class LocalSourceStore:

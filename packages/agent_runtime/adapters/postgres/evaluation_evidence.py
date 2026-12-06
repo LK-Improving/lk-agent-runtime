@@ -2,16 +2,21 @@
 
 from typing import TYPE_CHECKING
 
+from agent_runtime.adapters.postgres.connection import Row
 from agent_runtime.contracts.evaluation_gates import (
-    DispatchEvidence, JudgeModelEnvelope, JudgeModelResponse, JudgeSourceMaterial, ModelCallEvidence,
-    OperationEvidence, RunGateEvidence,
+    DispatchEvidence,
+    JudgeModelEnvelope,
+    JudgeModelResponse,
+    JudgeSourceMaterial,
+    ModelCallEvidence,
+    OperationEvidence,
+    RunGateEvidence,
 )
 from agent_runtime.contracts.events import RuntimeEvent
 from agent_runtime.contracts.hashing import canonical_hash, canonical_json
 from agent_runtime.contracts.models import ModelResult, PreparedModelRequest
 from agent_runtime.contracts.release import ReleaseManifest
 from agent_runtime.contracts.runtime import AnswerCandidate, Principal, RuntimeFault
-from agent_runtime.adapters.postgres.connection import Row
 from agent_runtime.evaluation.assets import decode
 
 if TYPE_CHECKING:

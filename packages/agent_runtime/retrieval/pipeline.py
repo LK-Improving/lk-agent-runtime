@@ -8,8 +8,16 @@ import anyio
 from agent_runtime.contracts.failures import ProviderError, ProviderErrorCode
 from agent_runtime.contracts.hashing import canonical_json
 from agent_runtime.contracts.retrieval import (
-    Evidence, RecallHit, RecallPort, RecallUnavailable, RetrievalModels, RetrievalQuery,
-    RetrievalRelease, RetrievalRepository, RetrievalResult, RetrievalTicket,
+    Evidence,
+    RecallHit,
+    RecallPort,
+    RecallUnavailable,
+    RetrievalModels,
+    RetrievalQuery,
+    RetrievalRelease,
+    RetrievalRepository,
+    RetrievalResult,
+    RetrievalTicket,
 )
 from agent_runtime.contracts.retrieval_models import EmbeddingRequest, RerankEvidence, RerankRequest
 from agent_runtime.contracts.runtime import Principal, RuntimeFault

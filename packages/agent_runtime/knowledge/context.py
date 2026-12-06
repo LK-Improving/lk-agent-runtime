@@ -4,12 +4,11 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from agent_runtime.contracts.hashing import canonical_json
 from agent_runtime.contracts.artifacts import ArtifactProjector
+from agent_runtime.contracts.hashing import canonical_json
 from agent_runtime.contracts.runtime import ClaimedRun
-from agent_runtime.tools.reads import ReadCoordinator
-
 from agent_runtime.knowledge.completion import KnowledgeCompletionValidator
+from agent_runtime.tools.reads import ReadCoordinator
 
 
 class KnowledgeContext:

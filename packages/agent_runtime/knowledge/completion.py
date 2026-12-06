@@ -4,12 +4,11 @@ import re
 from datetime import UTC, datetime
 from typing import Protocol
 
-from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.artifacts import ArtifactPage
+from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.retrieval import Evidence, KnowledgeRetrieval
 from agent_runtime.contracts.runtime import AnswerCandidate, ClaimedRun, Principal, RuntimeFault
 from agent_runtime.contracts.state import ToolReceipt, ValidationReport
-
 from agent_runtime.knowledge.retrieval import KnowledgeOutput, receipt_output
 
 

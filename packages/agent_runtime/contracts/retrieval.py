@@ -8,7 +8,13 @@ from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.indexing import IndexBinding
 from agent_runtime.contracts.providers import Digest
 from agent_runtime.contracts.retrieval_models import (
-    EmbeddingRequest, EmbeddingResult, RerankRequest, RerankResult, RetrievalLimits, RetrievalScope, Vector,
+    EmbeddingRequest,
+    EmbeddingResult,
+    RerankRequest,
+    RerankResult,
+    RetrievalLimits,
+    RetrievalScope,
+    Vector,
 )
 from agent_runtime.contracts.runtime import Principal
 from agent_runtime.contracts.snapshots import JsonSnapshot

@@ -5,20 +5,34 @@ from collections.abc import Callable
 from datetime import timedelta
 from uuid import uuid4
 
-from pydantic import JsonValue
 from psycopg.types.json import Jsonb
+from pydantic import JsonValue
 
 from agent_runtime.adapters.execution_postgres import PostgresExecutionStore
 from agent_runtime.adapters.postgres.connection import Connection, PostgresUnitOfWork, Row
+from agent_runtime.contracts.evaluation_gates import (
+    RetrievalChildEvidence,
+    RetrievalModelCallEvidence,
+)
 from agent_runtime.contracts.execution import ExecutionProfile
-from agent_runtime.contracts.evaluation_gates import RetrievalChildEvidence, RetrievalModelCallEvidence
 from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.indexing import IndexBinding
 from agent_runtime.contracts.release import ReleaseManifest
 from agent_runtime.contracts.retrieval import (
-    Evidence, RetrievalQuery, RetrievalRelease, RetrievalReservation, RetrievalResult, RetrievalTicket, SnapshotPin,
+    Evidence,
+    RetrievalQuery,
+    RetrievalRelease,
+    RetrievalReservation,
+    RetrievalResult,
+    RetrievalTicket,
+    SnapshotPin,
 )
-from agent_runtime.contracts.retrieval_models import EmbeddingRequest, RerankRequest, RetrievalPayload, RetrievalScope
+from agent_runtime.contracts.retrieval_models import (
+    EmbeddingRequest,
+    RerankRequest,
+    RetrievalPayload,
+    RetrievalScope,
+)
 from agent_runtime.contracts.runtime import Principal, RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
 

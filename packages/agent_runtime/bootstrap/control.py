@@ -35,6 +35,8 @@ async def control(
 ) -> None:
     settings = load_server_settings(root)
     store = PostgresRecoveryStore(settings.database_dsn.get_secret_value(), settings.admission)
+    if settings.identity_file is None:
+        raise RuntimeFault("CONTROL_AUTH_NOT_INSTALLED", 503)
     auth = LiveDevelopmentAuthenticator(settings.identity_file, settings.environment)
     store.identity_source = auth
     expected = read_release(root, release_manifest) if release_manifest else None

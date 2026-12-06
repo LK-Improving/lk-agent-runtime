@@ -5,12 +5,24 @@ from collections.abc import Awaitable, Callable
 
 from pydantic import ValidationError
 
+from agent_runtime.context.boundary import (
+    context_input_limit,
+    require_context_capacity,
+    require_memory_boundary,
+)
 from agent_runtime.context.projection import project_model_messages
-from agent_runtime.context.boundary import context_input_limit, require_context_capacity, require_memory_boundary
 from agent_runtime.context.requests import envelope_tokens
 from agent_runtime.contracts.context import (
-    BuiltContext, ContextArtifactProjection, ContextProfile, ContextSnapshot, ContextSource,
-    ContextTurn, ModelCallPurpose, SummaryCandidate, SummaryStore, SummaryText, source_hash,
+    BuiltContext,
+    ContextArtifactProjection,
+    ContextProfile,
+    ContextSource,
+    ContextTurn,
+    ModelCallPurpose,
+    SummaryCandidate,
+    SummaryStore,
+    SummaryText,
+    source_hash,
 )
 from agent_runtime.contracts.execution import ExecutionProfile
 from agent_runtime.contracts.hashing import canonical_hash, canonical_json

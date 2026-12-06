@@ -5,8 +5,8 @@ import logging
 from collections.abc import Callable
 from uuid import uuid4
 
-from agent_runtime.contracts.failures import ProviderError
 from agent_runtime.contracts.evaluation_versions import ExecutionVersion
+from agent_runtime.contracts.failures import ProviderError
 from agent_runtime.contracts.release import ReleaseManifest
 from agent_runtime.contracts.runtime import ClaimedRun, RunEngine, RuntimeFault, RuntimeStore
 from agent_runtime.contracts.writes import ExecutionSuspended, SuspensionProof

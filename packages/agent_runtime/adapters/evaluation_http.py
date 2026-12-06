@@ -7,9 +7,13 @@ from collections.abc import AsyncIterator
 
 import httpx
 
-from agent_runtime.contracts.events import RuntimeEvent
 from agent_runtime.contracts.evaluation import CollectionFault
-from agent_runtime.contracts.evaluation_gates import JudgeModelResponse, JudgeSourceMaterial, RunGateEvidence
+from agent_runtime.contracts.evaluation_gates import (
+    JudgeModelResponse,
+    JudgeSourceMaterial,
+    RunGateEvidence,
+)
+from agent_runtime.contracts.events import RuntimeEvent
 from agent_runtime.contracts.hashing import RunRequest
 from agent_runtime.contracts.release import EvaluationContext
 from agent_runtime.contracts.runtime import EvaluationRequest, RunView, SessionRequest
@@ -53,6 +57,7 @@ class HTTPEvaluationAPI:
             raise CollectionFault("SESSION_RESPONSE_INVALID")
         # 只使用服务端已校验的 ID，避免响应值改变后续请求路径。
         from pydantic import TypeAdapter
+
         from agent_runtime.contracts.specs import Identifier
 
         return TypeAdapter(Identifier).validate_python(session_id)
@@ -76,6 +81,7 @@ class HTTPEvaluationAPI:
 
     async def judge_model_response(self, run_id: str, call_id: str) -> JudgeModelResponse:
         from pydantic import TypeAdapter
+
         from agent_runtime.contracts.specs import Identifier
 
         run_id = TypeAdapter(Identifier).validate_python(run_id)
@@ -91,6 +97,7 @@ class HTTPEvaluationAPI:
 
     async def judge_source_material(self, run_id: str) -> JudgeSourceMaterial:
         from pydantic import TypeAdapter
+
         from agent_runtime.contracts.specs import Identifier
 
         run_id = TypeAdapter(Identifier).validate_python(run_id)

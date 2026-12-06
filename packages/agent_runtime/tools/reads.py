@@ -7,7 +7,6 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 import anyio
-
 from pydantic import BaseModel
 
 from agent_runtime.contracts.execution import ExecutionLedger

@@ -46,16 +46,23 @@ def compare_versions(collection: dict[str, object], frozen: EvaluationFreeze,
         absent: list[str] = []
         run_id = accepted.get("run_id")
 
-        def match(value: object, name: str, env_field: str = "environment_profile_hash") -> None:
+        def match(
+            value: object,
+            name: str,
+            env_field: str = "environment_profile_hash",
+            *,
+            absent_list: list[str] = absent,
+            bad_list: list[str] = bad,
+        ) -> None:
             if not isinstance(value, dict):
-                absent.append(name + "_missing")
+                absent_list.append(name + "_missing")
                 return
             for key, target in (("manifest_hash", expected), (env_field, candidate.environment_profile_hash),
                                 ("release_id", candidate.spec.release_id)):
                 if key not in value:
-                    absent.append(name + "_" + key + "_missing")
+                    absent_list.append(name + "_" + key + "_missing")
                 elif value[key] != target:
-                    bad.append(name + "_" + key + "_mismatch")
+                    bad_list.append(name + "_" + key + "_mismatch")
 
         match(accepted, "api_accepted")
         try:

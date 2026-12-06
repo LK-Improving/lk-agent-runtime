@@ -10,8 +10,16 @@ from pydantic import ValidationError
 
 from agent_runtime.adapters.context_postgres import PostgresContextSource
 from agent_runtime.adapters.postgres.connection import Connection
-from agent_runtime.contracts.context import (CommittedSummary, ContextProfile, ModelCallPurpose, SummaryCandidate,
-    SummaryCommitProfile, SummaryText, source_hash, summary_cursor)
+from agent_runtime.contracts.context import (
+    CommittedSummary,
+    ContextProfile,
+    ModelCallPurpose,
+    SummaryCandidate,
+    SummaryCommitProfile,
+    SummaryText,
+    source_hash,
+    summary_cursor,
+)
 from agent_runtime.contracts.hashing import canonical_hash, canonical_json
 from agent_runtime.contracts.models import ModelResult, PreparedModelRequest
 from agent_runtime.contracts.runtime import AnswerCandidate, ClaimedRun, RuntimeFault

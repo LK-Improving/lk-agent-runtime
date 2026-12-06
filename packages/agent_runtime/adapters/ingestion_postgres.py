@@ -7,7 +7,13 @@ from psycopg.types.json import Jsonb
 
 from agent_runtime.adapters.postgres.connection import Connection, PostgresUnitOfWork, Row
 from agent_runtime.contracts.hashing import canonical_hash
-from agent_runtime.contracts.ingestion import Chunk, IngestionJob, IngestionProfile, SourceRef, Upload
+from agent_runtime.contracts.ingestion import (
+    Chunk,
+    IngestionJob,
+    IngestionProfile,
+    SourceRef,
+    Upload,
+)
 from agent_runtime.contracts.runtime import Principal, RuntimeFault
 
 
@@ -101,7 +107,7 @@ class PostgresIngestionRepository:
         async with self.uow.transaction() as conn:
             await self._authorize(conn, principal, kb_id)
             lifecycle = await (await conn.execute("SELECT to_regclass('harness_rag.cleanup_steps') AS table_ref")).fetchone()
-            if lifecycle["table_ref"] is not None:
+            if lifecycle is not None and lifecycle["table_ref"] is not None:
                 deleting = await (await conn.execute("SELECT 1 FROM harness_rag.cleanup_steps s "
                     "JOIN harness_rag.cleanup_jobs j USING(job_id) WHERE j.tenant_id=%s AND j.application_id=%s "
                     "AND j.knowledge_base_id=%s AND s.kind='source' AND s.state='running' "

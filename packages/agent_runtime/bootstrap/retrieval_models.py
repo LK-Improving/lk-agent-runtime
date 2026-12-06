@@ -10,11 +10,18 @@ from pydantic import Field, SecretStr, model_validator
 
 from agent_runtime.adapters.models.dashscope_retrieval import DashScopeRetrievalClient
 from agent_runtime.bootstrap.providers import (
-    ModelConfigurationError, _binding, _json_file, model_values,
+    ModelConfigurationError,
+    _binding,
+    _json_file,
+    model_values,
 )
 from agent_runtime.contracts.retrieval_models import (
-    RetrievalAuthority, RetrievalCapabilityEvidence, RetrievalLedger, RetrievalModelBinding,
-    RetrievalModelConfiguration, RetrievalTask,
+    RetrievalAuthority,
+    RetrievalCapabilityEvidence,
+    RetrievalLedger,
+    RetrievalModelBinding,
+    RetrievalModelConfiguration,
+    RetrievalTask,
 )
 from agent_runtime.contracts.snapshots import JsonSnapshot
 from agent_runtime.contracts.specs import Contract, Identifier

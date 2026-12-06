@@ -1,7 +1,11 @@
 """将费用观测的调用清单与已有运行账本比对，不推断来源可信。"""
 
 from agent_runtime.contracts.evaluation import JudgePolicy
-from agent_runtime.contracts.evaluation_gates import JudgeExecutionEvidence, ModelCallEvidence, RunGateEvidence
+from agent_runtime.contracts.evaluation_gates import (
+    JudgeExecutionEvidence,
+    ModelCallEvidence,
+    RunGateEvidence,
+)
 from agent_runtime.contracts.evaluation_metrics import CostCategory, MetricObservation
 from agent_runtime.contracts.events import RuntimeEvent
 from agent_runtime.contracts.release import ReleaseManifest

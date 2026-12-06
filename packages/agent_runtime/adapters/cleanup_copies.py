@@ -71,12 +71,16 @@ class OfficialCheckpointCopies:
     @staticmethod
     def _threads(target: JsonSnapshot) -> tuple[str, ...]:
         threads = target.as_object().get("threads")
-        if not isinstance(threads, list) or len(threads) > 1000 or any(
-            not isinstance(thread, str) or not re.fullmatch(r"harness-[a-f0-9]{64}", thread) for thread in threads):
+        if not isinstance(threads, list) or len(threads) > 1000:
             raise RuntimeFault("CLEANUP_TARGET_INVALID", 422)
+        validated: list[str] = []
+        for thread in threads:
+            if not isinstance(thread, str) or not re.fullmatch(r"harness-[a-f0-9]{64}", thread):
+                raise RuntimeFault("CLEANUP_TARGET_INVALID", 422)
+            validated.append(thread)
         if target.as_object().get("kind") not in {"session", "trace"}:
             raise RuntimeFault("CLEANUP_TARGET_INVALID", 422)
-        return tuple(threads)
+        return tuple(validated)
 
     async def erase(self, target: JsonSnapshot) -> None:
         threads = self._threads(target)

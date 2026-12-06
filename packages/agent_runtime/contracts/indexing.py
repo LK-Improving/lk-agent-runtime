@@ -6,7 +6,12 @@ from pydantic import Field, model_validator
 
 from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.providers import Digest
-from agent_runtime.contracts.retrieval_models import EmbeddingRequest, EmbeddingResult, RetrievalScope, Vector
+from agent_runtime.contracts.retrieval_models import (
+    EmbeddingRequest,
+    EmbeddingResult,
+    RetrievalScope,
+    Vector,
+)
 from agent_runtime.contracts.runtime import Principal
 from agent_runtime.contracts.snapshots import JsonSnapshot
 from agent_runtime.contracts.specs import Contract, Identifier

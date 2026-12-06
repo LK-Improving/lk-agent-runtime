@@ -18,7 +18,8 @@ def _measured_score(value: object) -> float | None:
         or applicable <= 0
         or score.get("n") != applicable
         or score.get("missing") != 0
-        or type(mean) not in (int, float)
+        or isinstance(mean, bool)
+        or not isinstance(mean, int | float)
         or not math.isfinite(mean)
         or not 0 <= mean <= 1
     ):
@@ -67,7 +68,11 @@ def formal_thresholds(
         elif name == "cost_coverage":
             covered = cost_coverage(breakdown).outcome == "passed"
             value = cost.get("coverage") if isinstance(cost, dict) else None
-            values = [float(value) if covered and type(value) in (int, float) else None]
+            values = [
+                float(value)
+                if covered and not isinstance(value, bool) and isinstance(value, int | float)
+                else None
+            ]
         else:
             missing.append("metric_unsupported")
             continue

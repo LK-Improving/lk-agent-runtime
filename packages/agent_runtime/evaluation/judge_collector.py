@@ -4,10 +4,22 @@ import asyncio
 from collections.abc import Callable
 from typing import Protocol
 
-from agent_runtime.contracts.evaluation import CollectionFault, EvaluationAPI, EvaluationCase, EvaluationFreeze, GatePolicy, JudgePolicy
+from agent_runtime.contracts.evaluation import (
+    CollectionFault,
+    EvaluationAPI,
+    EvaluationCase,
+    EvaluationFreeze,
+    GatePolicy,
+    JudgePolicy,
+)
 from agent_runtime.contracts.evaluation_contexts import EvaluationLimits
 from agent_runtime.contracts.evaluation_gates import (
-    JudgeExecutionEvidence, JudgeInput, JudgeModelResponse, JudgeOutput, JudgeReceipt, RunGateEvidence,
+    JudgeExecutionEvidence,
+    JudgeInput,
+    JudgeModelResponse,
+    JudgeOutput,
+    JudgeReceipt,
+    RunGateEvidence,
 )
 from agent_runtime.contracts.evaluation_observations import CaseObservations, ObservationBundle
 from agent_runtime.contracts.events import RuntimeEvent
@@ -83,6 +95,8 @@ async def collect_judges(
         actual_rows.append(EvaluationCase(case_id=row.case_id,
             message=canonical_json(request.model_dump(mode="json")), expected=row.expected))
 
+    if target_context.application_id is None:
+        raise ValueError("缺少评测应用范围")
     run_report = await collect(
         api, frozen, tuple(actual_rows), judge, gate.version, batch_id, target_context.resource_scopes, emit,
         limits=selected_limits, lifetime_seconds=lifetime_seconds,
@@ -118,6 +132,8 @@ async def collect_judges(
                 raise ValueError("Judge 评分正文缺失")
             output = JudgeOutput.model_validate(decode(answer.encode("utf-8")))
             target_ledger = target_ledgers[case_id]
+            if target_ledger.result_hash is None or policy.implementation is None:
+                raise ValueError("Judge 绑定信息不完整")
             receipt = JudgeReceipt(run_id=target_ledger.run_id, freeze_hash=frozen.content_hash(),
                 result_hash=target_ledger.result_hash, policy_version=policy.version,
                 implementation=policy.implementation, prompt_sha256=policy.prompt_sha256,

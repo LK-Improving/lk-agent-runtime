@@ -10,8 +10,15 @@ from agent_runtime.adapters.models.qwen import EmbeddingResult as WireEmbeddingR
 from agent_runtime.adapters.models.qwen import RerankResult as WireRerankResult
 from agent_runtime.contracts.failures import ProviderErrorCode
 from agent_runtime.contracts.retrieval_models import (
-    EmbeddingRequest, EmbeddingResult, PreparedRetrievalCall, RerankItem, RerankRequest,
-    RerankResult, RetrievalModelBinding, RetrievalUsage, validate_retrieval_call,
+    EmbeddingRequest,
+    EmbeddingResult,
+    PreparedRetrievalCall,
+    RerankItem,
+    RerankRequest,
+    RerankResult,
+    RetrievalModelBinding,
+    RetrievalUsage,
+    validate_retrieval_call,
 )
 
 

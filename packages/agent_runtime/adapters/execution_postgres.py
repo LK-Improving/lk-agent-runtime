@@ -12,8 +12,8 @@ from agent_runtime.adapters.postgres.connection import Connection, Row
 from agent_runtime.adapters.postgres.events import PostgresEventJournal
 from agent_runtime.adapters.postgres.lifecycle import PostgresRunLifecycle
 from agent_runtime.adapters.writes_postgres import PostgresWriteStore
-from agent_runtime.context.requests import envelope_tokens
 from agent_runtime.context.boundary import require_context_capacity, require_memory_boundary
+from agent_runtime.context.requests import envelope_tokens
 from agent_runtime.contracts.context import ModelCallPurpose
 from agent_runtime.contracts.execution import (
     ExecutionProfile,
@@ -742,7 +742,14 @@ class PostgresExecutionStore(PostgresWriteStore):
                     (offset, run.run_id),
                 )
 
-    async def complete(self, identity: str, run: ClaimedRun, candidate: AnswerCandidate) -> None:
+    async def complete(
+        self,
+        identity: str,
+        run: ClaimedRun,
+        candidate: AnswerCandidate,
+        *,
+        version_ref: int | None = None,
+    ) -> None:
         # 业务commit已存在时直接走唯一提交校验，不重复发布草稿。
         async with self._transaction() as conn:
             committed = await (
@@ -750,7 +757,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             ).fetchone()
         if not committed:
             await self.stage_answer(identity, run, candidate)
-        await super().complete(identity, run, candidate)
+        await super().complete(identity, run, candidate, version_ref=version_ref)
 
     async def health(self) -> dict[str, Any]:
         health = await super().health()

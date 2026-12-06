@@ -43,12 +43,17 @@ cache-dir = ".cache/ruff"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]
+ignore = ["E501"]
 
 [tool.mypy]
 python_version = "3.13"
 strict = true
 files = ["packages/agent_runtime"]
 cache_dir = ".cache/mypy"
+
+[[tool.mypy.overrides]]
+module = ["pymilvus", "pymilvus.*", "grpc", "grpc.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

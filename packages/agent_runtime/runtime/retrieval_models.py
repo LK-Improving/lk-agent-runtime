@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any, cast
 from uuid import uuid4
 
 import anyio
@@ -10,14 +11,26 @@ from pydantic import TypeAdapter
 
 from agent_runtime.contracts.failures import ProviderError
 from agent_runtime.contracts.retrieval_models import (
-    EmbeddingPort, EmbeddingRequest, EmbeddingResult, PreparedRetrievalCall, RerankPort,
-    RerankRequest, RerankResult, RetrievalAuthority, RetrievalLedger, RetrievalLimits,
-    RetrievalModelBinding, RetrievalPayload, RetrievalResult, RetrievalScope, validate_retrieval_call,
+    EmbeddingPort,
+    EmbeddingRequest,
+    EmbeddingResult,
+    PreparedRetrievalCall,
+    RerankPort,
+    RerankRequest,
+    RerankResult,
+    RetrievalAuthority,
+    RetrievalLedger,
+    RetrievalLimits,
+    RetrievalModelBinding,
+    RetrievalPayload,
+    RetrievalResult,
+    RetrievalScope,
+    validate_retrieval_call,
 )
 from agent_runtime.contracts.runtime import RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
 
-_RESULT: TypeAdapter[RetrievalResult] = TypeAdapter(RetrievalResult)
+_RESULT: TypeAdapter[RetrievalResult] = TypeAdapter(cast(Any, RetrievalResult))
 
 
 class GovernedRetrievalGateway:

@@ -12,6 +12,8 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pydantic import JsonValue
+
 from agent_runtime.adapters.artifact_retention_postgres import PostgresArtifactRetention
 from agent_runtime.adapters.artifacts_postgres import PostgresArtifacts
 from agent_runtime.adapters.context_postgres import PostgresContextSource
@@ -21,13 +23,22 @@ from agent_runtime.adapters.summaries_postgres import PostgresSummaryStore
 from agent_runtime.bootstrap.auth import build_authenticator
 from agent_runtime.bootstrap.providers import load_model_runtime
 from agent_runtime.bootstrap.server import load_server_settings
-from agent_runtime.contracts.artifacts import ArtifactProfile, ArtifactRetentionPolicy
-from agent_runtime.contracts.context import ContextProfile, MemoryBoundaryProfile, SummaryCommitProfile
-from agent_runtime.contracts.plugins import AgentPlugin, CompletionValidator, TaskGuard, load_plugins
 from agent_runtime.context.boundary import require_memory_boundary
 from agent_runtime.context.pipeline import ContextPipeline
-from agent_runtime.contracts.hashing import canonical_hash
+from agent_runtime.contracts.artifacts import ArtifactProfile, ArtifactRetentionPolicy
+from agent_runtime.contracts.context import (
+    ContextProfile,
+    MemoryBoundaryProfile,
+    SummaryCommitProfile,
+)
 from agent_runtime.contracts.evaluation_versions import ExecutionVersion
+from agent_runtime.contracts.hashing import canonical_hash
+from agent_runtime.contracts.plugins import (
+    AgentPlugin,
+    CompletionValidator,
+    TaskGuard,
+    load_plugins,
+)
 from agent_runtime.contracts.release import ReleaseManifest
 from agent_runtime.contracts.runtime import AnswerCandidate, ClaimedRun, RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
@@ -408,7 +419,7 @@ class DevelopmentAssembly:
         if not isinstance(raw_environment, dict):
             raise RuntimeFault("EXECUTION_ENVIRONMENT_EVIDENCE_MISSING", 503)
         environment = dict(raw_environment)
-        versions = {}
+        versions: dict[str, JsonValue] = {}
         for name in self._installed_versions:
             try:
                 versions[name] = version(name)
@@ -473,9 +484,9 @@ class DevelopmentAssembly:
         """答案公开与业务commit事务内复查；只执行本地PG查询和纯完成校验。"""
         if self.retrieval is None:
             raise RuntimeFault("KNOWLEDGE_AUTHORITY_NOT_INSTALLED", 503)
+        from agent_runtime.adapters.postgres.queries import PostgresEvidenceQueries
         from agent_runtime.knowledge.completion import knowledge_receipts, validate_knowledge
         from agent_runtime.knowledge.retrieval import receipt_output
-        from agent_runtime.adapters.postgres.queries import PostgresEvidenceQueries
 
         receipts = knowledge_receipts(await PostgresEvidenceQueries.read_receipts(conn, run.run_id))
         outputs = tuple(receipt_output(run, receipt) for receipt in receipts)

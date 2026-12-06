@@ -4,7 +4,12 @@ import hashlib
 import json
 
 from agent_runtime.contracts.evaluation import (
-    EvaluationCase, EvaluationFreeze, FrozenFile, GatePolicy, JudgePolicy, MetricPolicy,
+    EvaluationCase,
+    EvaluationFreeze,
+    FrozenFile,
+    GatePolicy,
+    JudgePolicy,
+    MetricPolicy,
 )
 from agent_runtime.contracts.hashing import canonical_hash
 

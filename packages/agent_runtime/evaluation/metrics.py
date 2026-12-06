@@ -6,7 +6,12 @@ from math import ceil, log2
 from statistics import mean
 from typing import Any, cast
 
-from agent_runtime.contracts.evaluation import EvaluationCase, EvaluationFreeze, JudgePolicy, MetricPolicy
+from agent_runtime.contracts.evaluation import (
+    EvaluationCase,
+    EvaluationFreeze,
+    JudgePolicy,
+    MetricPolicy,
+)
 from agent_runtime.contracts.evaluation_gates import JudgeReceipt, RunGateEvidence
 from agent_runtime.contracts.evaluation_metrics import MetricObservation
 from agent_runtime.contracts.events import RuntimeEvent
@@ -140,7 +145,8 @@ def summarize(
             continue
         case["metric_observation_source"] = observed.source_ref
         if retrieval and isinstance(gold, list) and observed.ranked_chunk_aliases is not None:
-            ranking = ranking_scores(set(gold), observed.ranked_chunk_aliases)
+            gold_ids = {item for item in gold if isinstance(item, str)}
+            ranking = ranking_scores(gold_ids, observed.ranked_chunk_aliases)
             case["retrieval"] = ranking
             for name, value in ranking.items():
                 metric_values[name].append(value)
