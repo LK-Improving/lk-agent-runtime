@@ -1,6 +1,6 @@
-# agent-harness HTTP / SSE 接口文档
+# lk-agent-runtime HTTP / SSE 接口文档
 
-> 事实来源：`packages/harness/bootstrap/api.py`、`packages/harness/bootstrap/auth.py`、`apps/api/__main__.py`。
+> 事实来源：`packages/agent_runtime/bootstrap/api.py`、`packages/agent_runtime/bootstrap/auth.py`、`apps/api/__main__.py`。
 
 ## 1. 基础信息与通用约定
 

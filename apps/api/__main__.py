@@ -4,9 +4,9 @@ import uvicorn
 
 if __name__ == "__main__":
     uvicorn.run(
-        "harness.bootstrap.server:application",
+        "agent_runtime.bootstrap.server:application",
         factory=True,
-        loop="harness.bootstrap.event_loop:postgres_loop",
+        loop="agent_runtime.bootstrap.event_loop:postgres_loop",
         host="127.0.0.1",
         port=18080,
         access_log=False,

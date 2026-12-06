@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [project]
-name = "agent-harness"
+name = "lk-agent-runtime"
 version = "0.0.1"
 description = "面向业务应用的受控 Agent 工程基座"
 requires-python = ">=3.13,<3.14"
@@ -34,7 +34,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["packages/harness"]
+packages = ["packages/agent_runtime"]
 
 [tool.ruff]
 target-version = "py313"
@@ -47,7 +47,7 @@ select = ["E", "F", "I", "UP", "B", "ASYNC"]
 [tool.mypy]
 python_version = "3.13"
 strict = true
-files = ["packages/harness"]
+files = ["packages/agent_runtime"]
 cache_dir = ".cache/mypy"
 
 [tool.pytest.ini_options]
