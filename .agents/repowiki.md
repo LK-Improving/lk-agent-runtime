@@ -14,18 +14,18 @@
 
 ```text
 apps/ (api, worker 薄入口)
-  └── packages/harness/bootstrap/ (组合根、配置加载、API 路由、CLI 入口)
-        ├── packages/harness/runtime/      (运行协调、Worker、事件投影、发布与扩展)
-        ├── packages/harness/graphs/       (LangGraph Agent 执行图与模型桥接)
-        ├── packages/harness/context/      (上下文组装、边界、投影、产物与保留)
-        ├── packages/harness/tools/        (只读/写工具、产物、MCP、准备阶段)
-        ├── packages/harness/knowledge/    (知识上下文、检索与完成校验)
-        ├── packages/harness/ingestion/    (文档入库、解析子进程、索引与生命周期)
-        ├── packages/harness/retrieval/    (混合检索流水线)
-        ├── packages/harness/evaluation/   (评测收集、指标、Judge、门禁与报告)
-        ├── packages/harness/providers/    (模型/检索提供商目录、注册与解析)
-        └── packages/harness/adapters/     (PG/Milvus/HTTP/认证/Langfuse 具体实现)
-              └── packages/harness/contracts/ (不可变 Pydantic 契约与端口 Protocol，零外部依赖)
+  └── harness/bootstrap/ (组合根、配置加载、API 路由、CLI 入口)
+        ├── harness/runtime/      (运行协调、Worker、事件投影、发布与扩展)
+        ├── harness/graphs/       (LangGraph Agent 执行图与模型桥接)
+        ├── harness/context/      (上下文组装、边界、投影、产物与保留)
+        ├── harness/tools/        (只读/写工具、产物、MCP、准备阶段)
+        ├── harness/knowledge/    (知识上下文、检索与完成校验)
+        ├── harness/ingestion/    (文档入库、解析子进程、索引与生命周期)
+        ├── harness/retrieval/    (混合检索流水线)
+        ├── harness/evaluation/   (评测收集、指标、Judge、门禁与报告)
+        ├── harness/providers/    (模型/检索提供商目录、注册与解析)
+        └── harness/adapters/     (PG/Milvus/HTTP/认证/Langfuse 具体实现)
+              └── harness/contracts/ (不可变 Pydantic 契约与端口 Protocol，零外部依赖)
 ```
 
 ## 3. 模块与入口
@@ -34,21 +34,21 @@ apps/ (api, worker 薄入口)
 | --- | --- | --- |
 | API 入口 | `apps/api/__main__.py` | 启动 Uvicorn，加载 `harness.bootstrap.server:application` 与 `postgres_loop` |
 | Worker 入口 | `apps/worker/__main__.py` | 启动执行 Worker（`harness.bootstrap.worker:main`） |
-| 组合根与 CLI | `packages/harness/bootstrap/` | 服务装配（`server.py`、`assembly.py`、`api.py`、`auth.py`）及显式 CLI：`migrate`、`migrate_retrieval`、`checkpoints`、`control`、`evaluate`、`indexing`、`ingestion`、`knowledge_lifecycle`、`retention`、`worker` |
-| 契约与端口 | `packages/harness/contracts/` | 冻结的 Pydantic `Contract` 模型、错误类型（`RuntimeFault`）与存储/执行端口定义 |
-| 核心运行态 | `packages/harness/runtime/` | Worker 调度、事件投影、扩展点、模型与发布管理 |
-| 图与工具 | `packages/harness/graphs/`、`tools/` | LangGraph Agent 循环、只读/写入工具执行、MCP 与产物读写 |
-| 上下文与记忆 | `packages/harness/context/` | 上下文裁剪、投影、摘要与产物保留策略 |
-| 知识与 RAG | `packages/harness/ingestion/`、`retrieval/`、`knowledge/` | 可选文档解析入库、索引快照构建、检索流水线与知识问答校验 |
-| 评测与观测 | `packages/harness/evaluation/`、`providers/` | 离线/在线评测、Judge、版本门禁、多模型提供商解析 |
-| 基础设施适配 | `packages/harness/adapters/` | PostgreSQL 持久化（`adapters/postgres/` 及各域 `*_postgres.py`）、Milvus、DashScope/OpenAI 兼容 HTTP、JWT/开发鉴权、Langfuse |
+| 组合根与 CLI | `harness/bootstrap/` | 服务装配（`server.py`、`assembly.py`、`api.py`、`auth.py`）及显式 CLI：`migrate`、`migrate_retrieval`、`checkpoints`、`control`、`evaluate`、`indexing`、`ingestion`、`knowledge_lifecycle`、`retention`、`worker` |
+| 契约与端口 | `harness/contracts/` | 冻结的 Pydantic `Contract` 模型、错误类型（`RuntimeFault`）与存储/执行端口定义 |
+| 核心运行态 | `harness/runtime/` | Worker 调度、事件投影、扩展点、模型与发布管理 |
+| 图与工具 | `harness/graphs/`、`tools/` | LangGraph Agent 循环、只读/写入工具执行、MCP 与产物读写 |
+| 上下文与记忆 | `harness/context/` | 上下文裁剪、投影、摘要与产物保留策略 |
+| 知识与 RAG | `harness/ingestion/`、`retrieval/`、`knowledge/` | 可选文档解析入库、索引快照构建、检索流水线与知识问答校验 |
+| 评测与观测 | `harness/evaluation/`、`providers/` | 离线/在线评测、Judge、版本门禁、多模型提供商解析 |
+| 基础设施适配 | `harness/adapters/` | PostgreSQL 持久化（`adapters/postgres/` 及各域 `*_postgres.py`）、Milvus、DashScope/OpenAI 兼容 HTTP、JWT/开发鉴权、Langfuse |
 | 配置与迁移 | `config/`、`migrations/`、`deploy/` | Agent Profile（`assistant.json`、`knowledge.json`）、Prompt 模板、执行 Profile、SQL 迁移与本地 Postgres Compose |
 
 ## 4. 数据、接口与鉴权
 
 - **HTTP / SSE 接口**：全部端点、错误结构与 SSE 协议详见 `.agents/docs/API.md`。
 - **数据库与迁移**：PostgreSQL 三套独立 Schema（`harness`、`harness_rag`、`harness_checkpoint`）与显式迁移约定详见 `.agents/docs/DATABASE.md`。
-- **鉴权模式**：由 `HARNESS_AUTH_MODE` 控制（见 `packages/harness/bootstrap/auth.py`）：
+- **鉴权模式**：由 `HARNESS_AUTH_MODE` 控制（见 `harness/bootstrap/auth.py`）：
   - `development`：读取 `HARNESS_DEV_IDENTITY_FILE` 本地 JSON 映射，支持运行时动态复查（`LiveDevelopmentAuthenticator`）。
   - `jwt`：生产模式（`HARNESS_ENVIRONMENT=production` 配合使用），基于 `HARNESS_JWT_SECRET` 进行 HS256 验签，支持可选 `iss`/`aud` 校验。
 

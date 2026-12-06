@@ -54,7 +54,7 @@ def file_hash(path: Path) -> str:
 def source_hash(root: Path) -> str:
     files = {
         path.relative_to(root).as_posix(): file_hash(path)
-        for folder in ("packages", "apps", "migrations")
+        for folder in ("harness", "apps", "migrations")
         for path in (root / folder).rglob("*")
         if path.is_file() and path.suffix in {".py", ".sql"}
     }
