@@ -9,7 +9,6 @@ from pydantic import Field, SecretStr
 
 from agent_runtime.adapters.postgres.activation import PostgresReleaseActivation
 from agent_runtime.bootstrap.api import create_app
-from agent_runtime.bootstrap.auth import build_authenticator
 from agent_runtime.bootstrap.observability import langfuse_sink
 from agent_runtime.contracts.retention import RetentionPolicy
 from agent_runtime.contracts.runtime import AdmissionProfile
@@ -96,18 +95,21 @@ def load_server_settings(root: Path) -> ServerSettings:
 
 def application() -> FastAPI:
     root = Path.cwd().resolve()
-    settings = load_server_settings(root)
-    auth, _ = build_authenticator(settings)
-    from agent_runtime.bootstrap.assembly import DevelopmentAssembly
+    from agent_runtime.bootstrap.assembly import build_api_assembly
 
-    assembly = DevelopmentAssembly(root, owner="api-no-execution", checkpointer=None)
+    assembly = build_api_assembly(root)
+    settings = assembly.settings
+    auth = assembly.authenticator
     observations = langfuse_sink(root, settings.retention.external_trace_copies)
     if observations is not None:
         assembly.store.install_observation_sink(observations)
     activation = None
     if settings.activation_directory is not None:
         activation = PostgresReleaseActivation(
-            assembly.store, settings.activation_directory, assembly.observe_execution_version, auth.current,
+            assembly.store,
+            settings.activation_directory,
+            assembly.observe_execution_version,
+            auth.current,
         )
     return create_app(
         assembly.store,

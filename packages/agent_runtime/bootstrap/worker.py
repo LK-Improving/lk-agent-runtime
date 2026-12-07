@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from agent_runtime.adapters.local_process import current_process
-from agent_runtime.bootstrap.assembly import DevelopmentAssembly
+from agent_runtime.bootstrap.assembly import build_worker_assembly
 from agent_runtime.bootstrap.checkpoints import saver
 from agent_runtime.bootstrap.event_loop import run
 from agent_runtime.bootstrap.observability import langfuse_sink
@@ -27,7 +27,7 @@ async def serve(root: Path, release_manifest: str | None = None) -> None:
         raise RuntimeFault("DEVELOPMENT_AUTH_NOT_ALLOWED_IN_PRODUCTION", 503)
     identity = uuid4().hex
     expected = read_release(root, release_manifest) if release_manifest else None
-    assembly = DevelopmentAssembly(
+    assembly = build_worker_assembly(
         root, owner=identity, checkpointer=None, expected_release=expected
     )
     if not assembly.model_ready:

@@ -11,7 +11,7 @@ from dotenv import dotenv_values
 from agent_runtime.adapters.development_auth import LiveDevelopmentAuthenticator
 from agent_runtime.adapters.local_process import prove_terminated
 from agent_runtime.adapters.recovery_postgres import PostgresRecoveryStore
-from agent_runtime.bootstrap.assembly import DevelopmentAssembly
+from agent_runtime.bootstrap.assembly import build_api_assembly, build_worker_assembly
 from agent_runtime.bootstrap.checkpoints import saver
 from agent_runtime.bootstrap.event_loop import run
 from agent_runtime.bootstrap.releases import export_release, read_release
@@ -46,13 +46,9 @@ async def control(
     store.identity_source = auth
     expected = read_release(root, release_manifest) if release_manifest else None
     if action == "export-release":
-        assembly = DevelopmentAssembly(
-            root, owner="local-control", checkpointer=None, expected_release=expected
-        )
+        shared = build_api_assembly(root, expected_release=expected)
         targets = (
-            (assembly.registry.get(agent_id).manifest,)
-            if agent_id
-            else assembly.registry.manifests
+            (shared.manifest_for(agent_id),) if agent_id else shared.release_manifests
         )
         for manifest in targets:
             path = export_release(root, manifest)
@@ -60,16 +56,12 @@ async def control(
         return
     actor = operator(root, auth)
     if action == "register-candidate":
-        assembly = DevelopmentAssembly(
-            root, owner="local-control", checkpointer=None, expected_release=expected
-        )
+        shared = build_api_assembly(root, expected_release=expected)
         targets = (
-            (assembly.registry.get(agent_id).manifest,)
-            if agent_id
-            else assembly.registry.manifests
+            (shared.manifest_for(agent_id),) if agent_id else shared.release_manifests
         )
         for manifest in targets:
-            await assembly.store.register_release(actor, manifest)
+            await shared.store.register_release(actor, manifest)
             print("已注册候选：" + manifest.spec.release_id)
         return
     if resource is None:
@@ -77,10 +69,8 @@ async def control(
     if action == "inspect-run":
         release = await store.release_for_run(actor, resource)
         try:
-            assembly = DevelopmentAssembly(
-                root, owner="local-control", checkpointer=None, expected_release=expected
-            )
-            assembly.assert_compatible(release)
+            shared = build_api_assembly(root, expected_release=expected)
+            shared.assert_compatible(release)
             compatibility = "compatible"
         except RuntimeFault as exc:
             compatibility = exc.code
@@ -114,7 +104,7 @@ async def control(
         print("收尾状态：" + state)
         return
     # 此处只读取实际安装图和官方checkpoint，不在业务事务中持锁查询。
-    assembly = DevelopmentAssembly(
+    assembly = build_worker_assembly(
         root, owner="local-control", checkpointer=None, expected_release=expected
     )
     engine = assembly.engine_for(run.manifest.spec.agent_id)

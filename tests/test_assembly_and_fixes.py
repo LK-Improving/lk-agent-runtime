@@ -3,14 +3,25 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from agent_runtime.adapters.postgres.activation import PostgresReleaseActivation
 from agent_runtime.bootstrap import assembly as assembly_module
-from agent_runtime.bootstrap.assembly import DevelopmentAssembly
+from agent_runtime.bootstrap import execution as execution_module
+from agent_runtime.bootstrap import versioning as versioning_module
+from agent_runtime.bootstrap.assembly import (
+    DevelopmentAssembly,
+    SharedRuntimeAssembly,
+    WorkerExecutionAssembly,
+    build_api_assembly,
+    inspect_dependencies,
+)
 from agent_runtime.bootstrap.providers import ModelRuntime
+from agent_runtime.bootstrap.server import application
+from agent_runtime.context import pipeline as context_pipeline_module
 from agent_runtime.contracts.execution import ExecutionProfile
 from agent_runtime.contracts.hashing import canonical_hash
 from agent_runtime.contracts.models import ResolvedModelRoute
@@ -24,6 +35,9 @@ from agent_runtime.contracts.writes import (
     ReconciliationPermit,
     WriteOperation,
 )
+from agent_runtime.graphs import agent as agent_graph_module
+from agent_runtime.runtime import models as runtime_models_module
+from agent_runtime.tools import reads as tools_reads_module
 
 from domains.ticket_demo.tools import (
     CreateTicketWriteHandler,
@@ -61,29 +75,40 @@ def _stub_model_runtime(
     return ModelRuntime(profile, cast(Any, object()), None, lambda: True)
 
 
-@pytest.mark.asyncio
-async def test_real_development_assembly_multi_agent_isolation_and_reconcile(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """直接实例化 DevelopmentAssembly 验证多业务装配、工具隔离、版本观察与严格核对路由。"""
-    root = Path.cwd().resolve()
+def _configure_assembly_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """隔离宿主机 .env 覆盖项，统一装配测试环境变量。"""
     identities = tmp_path / "dev-identities.json"
     identities.write_text(
         '{"dev-token-0123456789abcdef0123456789abcdef": {"tenant_id": "t1", "subject_id": "u1", "application_id": "a1", "roles": ["user"]}}',
         encoding="utf-8",
     )
-
-    monkeypatch.setenv("HARNESS_DATABASE_DSN", "postgresql://demo:demo@localhost:5432/demo")
-    monkeypatch.setenv("HARNESS_ENVIRONMENT", "development")
-    monkeypatch.setenv("HARNESS_AUTH_MODE", "development")
-    monkeypatch.setenv("HARNESS_DEV_IDENTITY_FILE", str(identities))
-    monkeypatch.setenv("HARNESS_AGENT_PROFILES", "assistant,ticket_demo")
-    monkeypatch.setenv("HARNESS_RAG_ENABLED", "false")
-    monkeypatch.setenv(
-        "HARNESS_PLUGIN_MODULES",
-        "domains.assistant.plugin:plugin,domains.ticket_demo.plugin:plugin",
-    )
+    for key, value in {
+        "HARNESS_DATABASE_DSN": "postgresql://demo:demo@localhost:5432/demo",
+        "HARNESS_ENVIRONMENT": "development",
+        "HARNESS_AUTH_MODE": "development",
+        "HARNESS_DEV_IDENTITY_FILE": str(identities),
+        "HARNESS_AGENT_PROFILES": "assistant,ticket_demo",
+        "HARNESS_RAG_ENABLED": "false",
+        "HARNESS_PLUGIN_MODULES": (
+            "domains.assistant.plugin:plugin,domains.ticket_demo.plugin:plugin"
+        ),
+        "HARNESS_ADMISSION_PROFILE_FILE": "",
+        "HARNESS_RETENTION_PROFILE_FILE": "",
+        "HARNESS_ACTIVATION_DIRECTORY": "",
+        "HARNESS_LANGFUSE_ENABLED": "false",
+        "HARNESS_WORKER_MAX_CONCURRENT_RUNS": "1",
+    }.items():
+        monkeypatch.setenv(key, value)
     monkeypatch.setattr(assembly_module, "load_model_runtime", _stub_model_runtime)
+    return Path.cwd().resolve()
+
+
+@pytest.mark.asyncio
+async def test_real_development_assembly_multi_agent_isolation_and_reconcile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """直接实例化 DevelopmentAssembly 验证多业务装配、工具隔离、版本观察与严格核对路由。"""
+    root = _configure_assembly_env(tmp_path, monkeypatch)
 
     # 额外传入带相对路径 ./ 的同配置文件插件，验证路径归一化去重不会重复注册报错。
     dup_path_plugin = AgentPlugin(
@@ -216,3 +241,176 @@ async def test_ticket_demo_reconcile_is_conservative_by_default() -> None:
     ).reconcile(permit)
     assert in_process.conclusion == ReconciliationConclusion.NOT_EXECUTED
     assert in_process.authoritative_not_executed is True
+
+
+@pytest.mark.asyncio
+async def test_api_shared_assembly_separates_execution_components_and_preserves_manifests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证 API 共享装配不构造执行引擎/网关/流水线，且发布清单、版本校验与核对路由与 Worker 一致。"""
+    root = _configure_assembly_env(tmp_path, monkeypatch)
+
+    def _forbid_execution(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("API 启动路径不得装配 Worker 执行组件")
+
+    # 同时在执行模块与源模块阻断所有 Worker 执行组件构造，验证 API 启动路径完全不触发执行装配。
+    with monkeypatch.context() as forbid_ctx:
+        forbid_ctx.setattr(assembly_module, "WorkerExecutionAssembly", _forbid_execution)
+        forbid_ctx.setattr(execution_module, "AgentEngine", _forbid_execution)
+        forbid_ctx.setattr(execution_module, "GovernedModelGateway", _forbid_execution)
+        forbid_ctx.setattr(execution_module, "ContextPipeline", _forbid_execution)
+        forbid_ctx.setattr(execution_module, "ReadCoordinator", _forbid_execution)
+        forbid_ctx.setattr(agent_graph_module, "AgentEngine", _forbid_execution)
+        forbid_ctx.setattr(runtime_models_module, "GovernedModelGateway", _forbid_execution)
+        forbid_ctx.setattr(context_pipeline_module, "ContextPipeline", _forbid_execution)
+        forbid_ctx.setattr(tools_reads_module, "ReadCoordinator", _forbid_execution)
+
+        shared = build_api_assembly(root)
+        assert isinstance(shared, SharedRuntimeAssembly)
+        assert shared.agent_ids == ("assistant", "ticket_demo")
+        assert shared.has_writes is True
+        assert shared.store.installed_manifest_hashes == shared.releases.hashes
+        assert shared.store.summary_authority is None
+        assert shared.store.answer_authority is None
+        assert shared.model_ready is True
+
+        # API 组合根可直接构建 FastAPI 应用而不触发 Worker 执行组件构造。
+        app = application()
+        assert app.title == "Agent Harness"
+
+    for manifest in shared.release_manifests:
+        shared.assert_compatible(manifest)
+        observed = shared.observe_execution_version(manifest)
+        assert observed.differences(manifest) == ()
+
+    # API 侧 reconcile 路由验证：支持历史 release_id 回查、无写工具报未安装、未知 Agent 报未注册。
+    actor = Principal(tenant_id="t1", subject_id="u1", application_id="a1")
+    digest = "c" * 64
+    assistant_manifest = shared.manifest_for("assistant")
+    ticket_manifest = shared.manifest_for("ticket_demo")
+
+    async def _fake_get_run(_actor: Principal, run_id: str) -> RunView:
+        release_id = (
+            assistant_manifest.spec.release_id
+            if run_id == "run-assistant"
+            else "ticket_demo-historical@0"
+        )
+        return RunView(
+            run_id=run_id,
+            session_id="sess-api",
+            status="reconciling",
+            revision=2,
+            release_id=release_id,
+            manifest_hash=digest,
+            environment_profile_hash=digest,
+            cancel_requested=False,
+            recovery_required=False,
+            created_at=datetime.now(UTC),
+        )
+
+    async def _fake_release_for_run(_actor: Principal, run_id: str) -> Any:
+        if run_id == "run-old-ticket":
+            return ticket_manifest
+        return assistant_manifest.model_copy(
+            update={"spec": assistant_manifest.spec.model_copy(update={"agent_id": "removed_biz"})}
+        )
+
+    reconciled_runs: list[str] = []
+
+    async def _fake_ticket_reconcile(
+        _actor: Principal, run_id: str, _req: ReconcileRequest
+    ) -> WriteOperation:
+        reconciled_runs.append(run_id)
+        return cast(WriteOperation, object())
+
+    monkeypatch.setattr(shared.store, "get_run", _fake_get_run)
+    monkeypatch.setattr(shared.store, "release_for_run", _fake_release_for_run)
+    monkeypatch.setattr(shared._reconcile_writes["ticket_demo"], "reconcile", _fake_ticket_reconcile)
+
+    req = ReconcileRequest(request_id="rec-api-1", operation_id="op-api-1")
+    await shared.reconcile(actor, "run-old-ticket", req)
+    assert reconciled_runs == ["run-old-ticket"]
+
+    with pytest.raises(RuntimeFault) as no_writes:
+        await shared.reconcile(actor, "run-assistant", req)
+    assert no_writes.value.code == "RECONCILIATION_ADAPTER_NOT_INSTALLED"
+
+    with pytest.raises(RuntimeFault) as missing_agent:
+        await shared.reconcile(actor, "run-removed-biz", req)
+    assert missing_agent.value.code == "AGENT_NOT_REGISTERED"
+
+    # 基于同一份共享配置构造 WorkerExecutionAssembly，验证清单哈希一致且仅此时安装执行钩子。
+    worker_shared = build_api_assembly(root)
+    execution = WorkerExecutionAssembly(worker_shared, owner="worker-1", checkpointer=None)
+    assert worker_shared.store.summary_authority is not None
+    assert worker_shared.store.summary_authority_ref == worker_shared.summary_commit_profile.version
+    assert execution.registry.agent_ids == ("assistant", "ticket_demo")
+    assert {
+        agent_id: manifest.content_hash() for agent_id, manifest in shared.manifests.items()
+    } == {
+        bundle.agent_id: bundle.manifest.content_hash() for bundle in execution.registry.bundles
+    }
+    sentinel_cp = object()
+    execution.attach_checkpointer(sentinel_cp)
+    for agent_id in execution.registry.agent_ids:
+        assert execution.engine_for(agent_id).checkpointer is sentinel_cp
+
+
+def test_shared_assembly_rejects_multiple_validators_and_worker_failure_preserves_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证多 validator 插件在共享装配即快速失败，且 Worker 中途装配失败不污染 shared.store。"""
+    root = _configure_assembly_env(tmp_path, monkeypatch)
+
+    async def _dummy_validator(_run: Any, _candidate: Any) -> Any:
+        raise AssertionError("不应实际执行")
+
+    dup_validators = (
+        AgentPlugin(name="validator-a", agent_id="assistant", validator=_dummy_validator),
+        AgentPlugin(name="validator-b", agent_id="assistant", validator=_dummy_validator),
+    )
+    with pytest.raises(ValueError, match="仅允许注册一个自定义完成校验器插件"):
+        build_api_assembly(root, plugins=dup_validators)
+
+    shared = build_api_assembly(root)
+    assert shared.store.summary_authority is None
+    assert shared.store.summary_authority_ref is None
+    assert shared.store.answer_authority is None
+    assert shared.store.delegated_read_hashes == frozenset()
+
+    original_assemble = WorkerExecutionAssembly._assemble_agent
+    calls = 0
+
+    def _fail_on_second(self: WorkerExecutionAssembly, record: Any, *, checkpointer: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("模拟第二个 Agent 装配失败")
+        original_assemble(self, record, checkpointer=checkpointer)
+
+    monkeypatch.setattr(WorkerExecutionAssembly, "_assemble_agent", _fail_on_second)
+    with pytest.raises(RuntimeError, match="模拟第二个 Agent 装配失败"):
+        WorkerExecutionAssembly(shared, owner="worker-fail", checkpointer=None)
+
+    assert shared.store.summary_authority is None
+    assert shared.store.summary_authority_ref is None
+    assert shared.store.answer_authority is None
+    assert shared.store.delegated_read_hashes == frozenset()
+
+
+def test_inspect_dependencies_handles_missing_pymilvus_consistently(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证 inspect_dependencies(include_rag=True) 缺失 pymilvus 时与核心包语义一致。"""
+    root = Path.cwd().resolve()
+    real_version = versioning_module.version
+
+    def _missing_pymilvus(name: str) -> str:
+        if name == "pymilvus":
+            raise PackageNotFoundError(name)
+        return real_version(name)
+
+    monkeypatch.setattr(versioning_module, "version", _missing_pymilvus)
+    snapshot = inspect_dependencies(root, include_rag=True)
+    assert snapshot.installed["pymilvus"] == "not-installed"
+    assert snapshot.dependencies_match is False

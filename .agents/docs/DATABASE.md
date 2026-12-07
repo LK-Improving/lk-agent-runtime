@@ -5,7 +5,7 @@
 ## 1. 数据库实例与连接
 
 - **引擎**：PostgreSQL 17。
-- **本地开发容器**：`deploy/compose.core.yaml`（项目名 `lk-agent-runtime-core`，数据库/用户均为 `harness_runtime`，监听 `127.0.0.1:15435`，密码取自 `.env` 中的 `HARNESS_CORE_PG_PASSWORD`）。
+- **本地开发容器**：`deploy/compose.core.yaml`（项目名 `agent-harness-core`，数据库/用户均为 `harness_runtime`，监听 `127.0.0.1:15435`，密码取自 `.env` 中的 `HARNESS_CORE_PG_PASSWORD`）。
 - **应用连接配置**：统一读取 `HARNESS_DATABASE_DSN`（见 `.env.example`）；不会自动回退到测试 DSN，也不会由 Compose 密码自动拼接。
 
 ## 2. Schema 划分

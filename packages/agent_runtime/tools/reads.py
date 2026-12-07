@@ -33,6 +33,39 @@ class RegisteredRead:
     task_guard: TaskGuard | None = None
 
 
+def validate_read_entries(
+    entries: tuple[RegisteredRead, ...],
+) -> MappingProxyType[str, RegisteredRead]:
+    """校验只读工具注册表并返回按名称索引的只读映射。"""
+    indexed = MappingProxyType(
+        {ToolSpec.model_validate(item.spec.as_object()).name: item for item in entries}
+    )
+    if len(indexed) != len(entries):
+        raise ValueError("只读工具不得重名")
+    for item in entries:
+        spec = ToolSpec.model_validate(item.spec.as_object())
+        if (
+            spec.effect not in {"read", "pure"}
+            or (
+                spec.cost.billable
+                and (
+                    item.accounting_ref != "child-model-ledger@1"
+                    or item.contextual_handler is None
+                    or item.revalidate is None
+                )
+            )
+            or spec.retry.max_attempts_per_operation != 1
+        ):
+            raise ValueError("只读包装要求单次尝试；计费子能力必须提供上下文与持久回执复查")
+        if canonical_hash(spec.input_schema) != canonical_hash(
+            item.input_type.model_json_schema()
+        ) or canonical_hash(spec.output_schema) != canonical_hash(
+            item.output_type.model_json_schema()
+        ):
+            raise ValueError("只读Schema必须与实际校验器一致")
+    return indexed
+
+
 class ReadCoordinator:
     def __init__(
         self,
@@ -44,26 +77,7 @@ class ReadCoordinator:
     ) -> None:
         self.ledger, self.guards = ledger, guards
         self.extensions, self.task_guard = extensions or ExtensionChain(), task_guard
-        self.entries = MappingProxyType(
-            {ToolSpec.model_validate(item.spec.as_object()).name: item for item in entries}
-        )
-        if len(self.entries) != len(entries):
-            raise ValueError("只读工具不得重名")
-        for item in entries:
-            spec = ToolSpec.model_validate(item.spec.as_object())
-            if (
-                spec.effect not in {"read", "pure"}
-                or (spec.cost.billable and (item.accounting_ref != "child-model-ledger@1"
-                    or item.contextual_handler is None or item.revalidate is None))
-                or spec.retry.max_attempts_per_operation != 1
-            ):
-                raise ValueError("只读包装要求单次尝试；计费子能力必须提供上下文与持久回执复查")
-            if canonical_hash(spec.input_schema) != canonical_hash(
-                item.input_type.model_json_schema()
-            ) or canonical_hash(spec.output_schema) != canonical_hash(
-                item.output_type.model_json_schema()
-            ):
-                raise ValueError("只读Schema必须与实际校验器一致")
+        self.entries = validate_read_entries(entries)
 
     async def execute(
         self,
