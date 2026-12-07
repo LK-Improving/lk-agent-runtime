@@ -45,10 +45,10 @@ async def execute(root: Path, args: argparse.Namespace) -> dict[str, object]:
     from agent_runtime.bootstrap.providers import model_values
 
     values = model_values(root)
-    if values.get("HARNESS_RAG_ENABLED", "false").lower() != "true":
+    if values.get("AGENT_RUNTIME_RAG_ENABLED", "false").lower() != "true":
         raise RuntimeFault("RAG_DISABLED", 503)
-    config_ref = values.get("HARNESS_INGESTION_CONFIG_FILE", "")
-    dsn = values.get("HARNESS_DATABASE_DSN", "")
+    config_ref = values.get("AGENT_RUNTIME_INGESTION_CONFIG_FILE", "")
+    dsn = values.get("AGENT_RUNTIME_DATABASE_DSN", "")
     if not config_ref or not dsn:
         raise RuntimeFault("INGESTION_CONFIGURATION_REQUIRED", 503)
     config_path = (root / config_ref).resolve()
@@ -61,13 +61,13 @@ async def execute(root: Path, args: argparse.Namespace) -> dict[str, object]:
     from agent_runtime.adapters.ingestion_text import IsolatedTextParser
     from agent_runtime.ingestion.pipeline import IngestionService
 
-    identity_ref = values.get("HARNESS_DEV_IDENTITY_FILE", "")
-    if not identity_ref or values.get("HARNESS_AUTH_MODE", "development") != "development":
+    identity_ref = values.get("AGENT_RUNTIME_DEV_IDENTITY_FILE", "")
+    if not identity_ref or values.get("AGENT_RUNTIME_AUTH_MODE", "development") != "development":
         raise RuntimeFault("INGESTION_AUTH_CONFIGURATION_REQUIRED", 503)
     auth = LiveDevelopmentAuthenticator(
-        root / identity_ref, values.get("HARNESS_ENVIRONMENT", "development"),
+        root / identity_ref, values.get("AGENT_RUNTIME_ENVIRONMENT", "development"),
     )
-    token = values.get("HARNESS_OPERATOR_TOKEN") or getpass.getpass("知识管理Token（不回显）：")
+    token = values.get("AGENT_RUNTIME_OPERATOR_TOKEN") or getpass.getpass("知识管理Token（不回显）：")
     principal = auth.authenticate("Bearer " + token)
     repository = PostgresIngestionRepository(dsn, auth.current)
     if args.command == "status":

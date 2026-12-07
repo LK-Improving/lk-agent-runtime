@@ -5,7 +5,7 @@
 ## 项目约定
 
 - 接口事实源：`packages/agent_runtime/bootstrap/api.py` 与 `.agents/docs/API.md`。
-- 请求限制与鉴权：全局启用 `BodyLimitMiddleware`（默认 256 KiB，含无 `Content-Length` 分块请求）；所有业务端点通过 `Authorization` 头注入 `Principal`（由 `HARNESS_AUTH_MODE` 控制 `development` 或 `jwt` 模式）。
+- 请求限制与鉴权：全局启用 `BodyLimitMiddleware`（默认 256 KiB，含无 `Content-Length` 分块请求）；所有业务端点通过 `Authorization` 头注入 `Principal`（由 `AGENT_RUNTIME_AUTH_MODE` 控制 `development` 或 `jwt` 模式）。
 - 错误结构与缓存：统一返回 `{"code": ...}`；`RequestValidationError` 仅公开字段位置与类型，禁止回显原始 `input`；敏感只读/评测/产物端点必须设置 `Cache-Control: no-store`（详见 `.agents/docs/API.md`）。
 
 ## 约束

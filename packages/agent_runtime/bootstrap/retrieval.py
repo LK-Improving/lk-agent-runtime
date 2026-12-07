@@ -50,11 +50,11 @@ def load_retrieval(
     if not isinstance(execution, PostgresExecutionStore) or current_identity is None:
         raise ModelConfigurationError("RETRIEVAL_EXECUTION_GOVERNANCE_REQUIRED")
     values = model_values(root)
-    if values.get("HARNESS_RAG_ENABLED", "false").lower() != "true":
+    if values.get("AGENT_RUNTIME_RAG_ENABLED", "false").lower() != "true":
         raise ModelConfigurationError("RAG_DISABLED")
-    dsn = values.get("HARNESS_DATABASE_DSN", "")
-    index_ref = values.get("HARNESS_INDEX_CONFIG_FILE", "")
-    pipeline_ref = values.get("HARNESS_RETRIEVAL_PIPELINE_FILE", "")
+    dsn = values.get("AGENT_RUNTIME_DATABASE_DSN", "")
+    index_ref = values.get("AGENT_RUNTIME_INDEX_CONFIG_FILE", "")
+    pipeline_ref = values.get("AGENT_RUNTIME_RETRIEVAL_PIPELINE_FILE", "")
     if not dsn or not index_ref or not pipeline_ref:
         raise ModelConfigurationError("RETRIEVAL_PIPELINE_CONFIGURATION_REQUIRED")
     try:
@@ -83,10 +83,10 @@ def load_retrieval(
 
         def guard() -> None:
             current = model_values(root)
-            if (current.get("HARNESS_RAG_ENABLED", "false").lower() != "true"
-                or current.get("HARNESS_INDEX_CONFIG_FILE") != index_ref
-                or current.get("HARNESS_RETRIEVAL_PIPELINE_FILE") != pipeline_ref
-                or current.get("HARNESS_DATABASE_DSN") != dsn
+            if (current.get("AGENT_RUNTIME_RAG_ENABLED", "false").lower() != "true"
+                or current.get("AGENT_RUNTIME_INDEX_CONFIG_FILE") != index_ref
+                or current.get("AGENT_RUNTIME_RETRIEVAL_PIPELINE_FILE") != pipeline_ref
+                or current.get("AGENT_RUNTIME_DATABASE_DSN") != dsn
                 or IndexConfiguration.model_validate_json((root / index_ref).read_text("utf-8")) != index
                 or RetrievalPipelineConfiguration.model_validate_json((root / pipeline_ref).read_text("utf-8")) != pipeline):
                 raise ModelConfigurationError("RETRIEVAL_DEPLOYMENT_CHANGED")

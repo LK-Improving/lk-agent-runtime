@@ -43,7 +43,7 @@ def canonical_hash(value: object) -> str:
 
 def checkpoint_thread_id(tenant_id: str, application_id: str, run_id: str) -> str:
     """执行和清理共用固定线程身份，不接受外部checkpoint路径。"""
-    return "harness-" + canonical_hash({"tenant": tenant_id, "application": application_id, "run": run_id})
+    return "runtime-" + canonical_hash({"tenant": tenant_id, "application": application_id, "run": run_id})
 
 
 class RunRequest(Contract):

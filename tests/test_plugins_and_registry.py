@@ -290,17 +290,17 @@ def test_load_server_settings_multi_profiles(
     (tmp_path / "config" / "agents" / "knowledge.json").write_text("{}", encoding="utf-8")
     (tmp_path / "identities.json").write_text("{}", encoding="utf-8")
 
-    monkeypatch.setenv("HARNESS_DATABASE_DSN", "postgresql://demo:demo@localhost/demo")
-    monkeypatch.setenv("HARNESS_AUTH_MODE", "development")
-    monkeypatch.setenv("HARNESS_DEV_IDENTITY_FILE", "identities.json")
-    monkeypatch.setenv("HARNESS_AGENT_PROFILES", "assistant, knowledge, assistant")
+    monkeypatch.setenv("AGENT_RUNTIME_DATABASE_DSN", "postgresql://demo:demo@localhost/demo")
+    monkeypatch.setenv("AGENT_RUNTIME_AUTH_MODE", "development")
+    monkeypatch.setenv("AGENT_RUNTIME_DEV_IDENTITY_FILE", "identities.json")
+    monkeypatch.setenv("AGENT_RUNTIME_AGENT_PROFILES", "assistant, knowledge, assistant")
 
     settings = load_server_settings(tmp_path)
     assert settings.agent_profiles == ("assistant", "knowledge")
     assert settings.agent_profile == "assistant"
 
-    monkeypatch.delenv("HARNESS_AGENT_PROFILES")
-    monkeypatch.setenv("HARNESS_AGENT_PROFILE", "knowledge")
+    monkeypatch.delenv("AGENT_RUNTIME_AGENT_PROFILES")
+    monkeypatch.setenv("AGENT_RUNTIME_AGENT_PROFILE", "knowledge")
     single = load_server_settings(tmp_path)
     assert single.agent_profiles == ("knowledge",)
     assert single.agent_profile == "knowledge"

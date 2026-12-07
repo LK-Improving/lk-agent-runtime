@@ -15,11 +15,11 @@ logger = getLogger(__name__)
 
 def langfuse_sink(root: Path, external_trace_copies: bool) -> LangfuseObservationSink | None:
     values = {**dotenv_values(root / ".env"), **os.environ}
-    if values.get("HARNESS_LANGFUSE_ENABLED") != "true":
+    if values.get("AGENT_RUNTIME_LANGFUSE_ENABLED") != "true":
         return None
-    origin = values.get("HARNESS_LANGFUSE_ORIGIN") or ""
-    public = values.get("HARNESS_LANGFUSE_PUBLIC_KEY") or ""
-    secret = values.get("HARNESS_LANGFUSE_SECRET_KEY") or ""
+    origin = values.get("AGENT_RUNTIME_LANGFUSE_ORIGIN") or ""
+    public = values.get("AGENT_RUNTIME_LANGFUSE_PUBLIC_KEY") or ""
+    secret = values.get("AGENT_RUNTIME_LANGFUSE_SECRET_KEY") or ""
     try:
         url = urlsplit(origin)
         local_http = url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}

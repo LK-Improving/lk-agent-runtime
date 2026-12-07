@@ -83,20 +83,20 @@ def _configure_assembly_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         encoding="utf-8",
     )
     for key, value in {
-        "HARNESS_DATABASE_DSN": "postgresql://demo:demo@localhost:5432/demo",
-        "HARNESS_ENVIRONMENT": "development",
-        "HARNESS_AUTH_MODE": "development",
-        "HARNESS_DEV_IDENTITY_FILE": str(identities),
-        "HARNESS_AGENT_PROFILES": "assistant,ticket_demo",
-        "HARNESS_RAG_ENABLED": "false",
-        "HARNESS_PLUGIN_MODULES": (
+        "AGENT_RUNTIME_DATABASE_DSN": "postgresql://demo:demo@localhost:5432/demo",
+        "AGENT_RUNTIME_ENVIRONMENT": "development",
+        "AGENT_RUNTIME_AUTH_MODE": "development",
+        "AGENT_RUNTIME_DEV_IDENTITY_FILE": str(identities),
+        "AGENT_RUNTIME_AGENT_PROFILES": "assistant,ticket_demo",
+        "AGENT_RUNTIME_RAG_ENABLED": "false",
+        "AGENT_RUNTIME_PLUGIN_MODULES": (
             "domains.assistant.plugin:plugin,domains.ticket_demo.plugin:plugin"
         ),
-        "HARNESS_ADMISSION_PROFILE_FILE": "",
-        "HARNESS_RETENTION_PROFILE_FILE": "",
-        "HARNESS_ACTIVATION_DIRECTORY": "",
-        "HARNESS_LANGFUSE_ENABLED": "false",
-        "HARNESS_WORKER_MAX_CONCURRENT_RUNS": "1",
+        "AGENT_RUNTIME_ADMISSION_PROFILE_FILE": "",
+        "AGENT_RUNTIME_RETENTION_PROFILE_FILE": "",
+        "AGENT_RUNTIME_ACTIVATION_DIRECTORY": "",
+        "AGENT_RUNTIME_LANGFUSE_ENABLED": "false",
+        "AGENT_RUNTIME_WORKER_MAX_CONCURRENT_RUNS": "1",
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(assembly_module, "load_model_runtime", _stub_model_runtime)
@@ -276,7 +276,7 @@ async def test_api_shared_assembly_separates_execution_components_and_preserves_
 
         # API 组合根可直接构建 FastAPI 应用而不触发 Worker 执行组件构造。
         app = application()
-        assert app.title == "Agent Harness"
+        assert app.title == "LK Agent Runtime"
 
     for manifest in shared.release_manifests:
         shared.assert_compatible(manifest)
@@ -414,3 +414,98 @@ def test_inspect_dependencies_handles_missing_pymilvus_consistently(
     snapshot = inspect_dependencies(root, include_rag=True)
     assert snapshot.installed["pymilvus"] == "not-installed"
     assert snapshot.dependencies_match is False
+
+
+def test_legacy_schema_upgrade_helpers_handle_upgrade_and_conflicts() -> None:
+    """验证存量 harness* Schema 升级辅助函数能够原地改名并在冲突时安全阻断。"""
+    import asyncio
+
+    from agent_runtime.bootstrap.checkpoints import _upgrade_legacy_checkpoint_schema
+    from agent_runtime.bootstrap.migrate import _upgrade_legacy_core_schema
+    from agent_runtime.bootstrap.migrate_retrieval import _upgrade_legacy_rag_schema
+
+    class _FakeCursor:
+        def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+            self._rows = rows
+
+        async def fetchall(self) -> list[tuple[Any, ...]]:
+            return self._rows
+
+        async def fetchone(self) -> tuple[Any, ...] | None:
+            return self._rows[0] if self._rows else None
+
+    class _FakeConn:
+        def __init__(self, responses: dict[str, list[tuple[Any, ...]]]) -> None:
+            self.responses = responses
+            self.executed: list[str] = []
+
+        async def execute(self, sql: str, *_args: Any, **_kwargs: Any) -> _FakeCursor:
+            compact = " ".join(sql.split())
+            self.executed.append(compact)
+            for prefix, rows in self.responses.items():
+                if compact.startswith(prefix):
+                    return _FakeCursor(rows)
+            return _FakeCursor([])
+
+    async def _exercise() -> None:
+        core_conn = _FakeConn(
+            {
+                "SELECT nspname FROM pg_namespace WHERE nspname IN ('harness', 'runtime')": [
+                    ("harness",)
+                ],
+                "SELECT to_regclass('harness.schema_versions')": [("harness.schema_versions",)],
+                "SELECT version FROM harness.schema_versions": [(1,)],
+            }
+        )
+        await _upgrade_legacy_core_schema(core_conn)  # type: ignore[arg-type]
+        assert "ALTER SCHEMA harness RENAME TO runtime" in core_conn.executed
+        assert any("runtime.protect_artifact_content()" in s for s in core_conn.executed)
+
+        conflict_core = _FakeConn(
+            {
+                "SELECT nspname FROM pg_namespace WHERE nspname IN ('harness', 'runtime')": [
+                    ("harness",),
+                    ("runtime",),
+                ]
+            }
+        )
+        with pytest.raises(ValueError, match="同时存在"):
+            await _upgrade_legacy_core_schema(conflict_core)  # type: ignore[arg-type]
+
+        rag_conn = _FakeConn(
+            {
+                "SELECT nspname FROM pg_namespace WHERE nspname IN ('harness_rag', 'runtime_rag')": [
+                    ("harness_rag",)
+                ],
+                "SELECT 1 FROM pg_namespace WHERE nspname = 'runtime'": [(1,)],
+                "SELECT to_regclass('harness_rag.schema_versions')": [
+                    ("harness_rag.schema_versions",)
+                ],
+                "SELECT version FROM harness_rag.schema_versions": [(1,)],
+            }
+        )
+        await _upgrade_legacy_rag_schema(rag_conn)  # type: ignore[arg-type]
+        assert "ALTER SCHEMA harness_rag RENAME TO runtime_rag" in rag_conn.executed
+        assert any("runtime_rag.protect_chunk_redaction()" in s for s in rag_conn.executed)
+
+        ckpt_conn = _FakeConn(
+            {
+                "SELECT nspname FROM pg_namespace WHERE nspname IN ('harness_checkpoint', 'runtime_checkpoint')": [
+                    ("harness_checkpoint",)
+                ],
+                "SELECT to_regclass('runtime_checkpoint.checkpoints')": [
+                    ("runtime_checkpoint.checkpoints",)
+                ],
+                "SELECT to_regclass('runtime_checkpoint.checkpoint_blobs')": [(None,)],
+                "SELECT to_regclass('runtime_checkpoint.checkpoint_writes')": [
+                    ("runtime_checkpoint.checkpoint_writes",)
+                ],
+            }
+        )
+        await _upgrade_legacy_checkpoint_schema(ckpt_conn)  # type: ignore[arg-type]
+        assert "ALTER SCHEMA harness_checkpoint RENAME TO runtime_checkpoint" in ckpt_conn.executed
+        assert sum(
+            s.startswith("UPDATE runtime_checkpoint.") for s in ckpt_conn.executed
+        ) == 2
+
+    asyncio.run(_exercise())

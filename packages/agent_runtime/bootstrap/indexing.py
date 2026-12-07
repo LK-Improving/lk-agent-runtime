@@ -18,7 +18,7 @@ class IndexConfiguration(Contract):
     milvus_uri: str = Field(min_length=1, max_length=1024)
     database: Identifier = "default"
     credential_profile_ref: Identifier = "milvus-local@1"
-    token_env_var: str = Field(default="HARNESS_MILVUS_TOKEN", pattern=r"^[A-Z][A-Z0-9_]{0,127}$")
+    token_env_var: str = Field(default="AGENT_RUNTIME_MILVUS_TOKEN", pattern=r"^[A-Z][A-Z0-9_]{0,127}$")
     environment_profile_hash: Digest
     rpc_timeout_seconds: int = Field(default=20, ge=1, le=30, strict=True)
     profile: IndexProfile = IndexProfile()
@@ -38,17 +38,17 @@ async def execute(root: Path, args: argparse.Namespace) -> dict[str, object]:
     from agent_runtime.bootstrap.providers import model_values
 
     values = model_values(root)
-    if values.get("HARNESS_RAG_ENABLED", "false").lower() != "true":
+    if values.get("AGENT_RUNTIME_RAG_ENABLED", "false").lower() != "true":
         raise RuntimeFault("RAG_DISABLED", 503)
-    dsn = values.get("HARNESS_DATABASE_DSN", "")
-    identity_ref = values.get("HARNESS_DEV_IDENTITY_FILE", "")
-    if not dsn or not identity_ref or values.get("HARNESS_AUTH_MODE", "development") != "development":
+    dsn = values.get("AGENT_RUNTIME_DATABASE_DSN", "")
+    identity_ref = values.get("AGENT_RUNTIME_DEV_IDENTITY_FILE", "")
+    if not dsn or not identity_ref or values.get("AGENT_RUNTIME_AUTH_MODE", "development") != "development":
         raise RuntimeFault("INDEX_AUTH_CONFIGURATION_REQUIRED", 503)
     from agent_runtime.adapters.development_auth import LiveDevelopmentAuthenticator
     from agent_runtime.adapters.indexing_postgres import PostgresIndexRepository
 
-    auth = LiveDevelopmentAuthenticator(root / identity_ref, values.get("HARNESS_ENVIRONMENT", "development"))
-    token = values.get("HARNESS_OPERATOR_TOKEN") or getpass.getpass("知识管理Token（不回显）：")
+    auth = LiveDevelopmentAuthenticator(root / identity_ref, values.get("AGENT_RUNTIME_ENVIRONMENT", "development"))
+    token = values.get("AGENT_RUNTIME_OPERATOR_TOKEN") or getpass.getpass("知识管理Token（不回显）：")
     actor = auth.authenticate("Bearer " + token)
     repository = PostgresIndexRepository(dsn, auth.current)
     if args.command == "status":
@@ -68,7 +68,7 @@ async def execute(root: Path, args: argparse.Namespace) -> dict[str, object]:
         return {"snapshot_id": None, "revision": revision}
     if args.command != "build":
         raise RuntimeFault("INDEX_COMMAND_UNSUPPORTED", 422)
-    config_ref = values.get("HARNESS_INDEX_CONFIG_FILE", "")
+    config_ref = values.get("AGENT_RUNTIME_INDEX_CONFIG_FILE", "")
     if not config_ref:
         raise RuntimeFault("INDEX_CONFIGURATION_REQUIRED", 503)
     path = root / config_ref

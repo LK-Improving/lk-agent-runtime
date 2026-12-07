@@ -95,7 +95,7 @@ def create_app(
             if close_observations is not None:
                 await close_observations()
 
-    app = FastAPI(title="Agent Harness", version="0.1.0", debug=False, lifespan=lifespan)
+    app = FastAPI(title="LK Agent Runtime", version="0.1.0", debug=False, lifespan=lifespan)
     app.add_middleware(BodyLimitMiddleware)
 
     @app.exception_handler(RuntimeFault)

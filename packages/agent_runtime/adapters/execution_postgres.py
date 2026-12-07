@@ -92,7 +92,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             if row["manifest_hash"] != run.manifest.content_hash():
                 raise RuntimeFault("EXTENSION_AUDIT_BINDING_MISMATCH")
             await conn.execute(
-                """INSERT INTO harness.extension_decisions
+                """INSERT INTO runtime.extension_decisions
                 (run_id,extension_id,extension_version,invocation_fingerprint,stage,spec,invocation,decision,decision_hash)
                 VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
                 (
@@ -109,7 +109,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             )
             recorded = await self._one(
                 conn,
-                """SELECT spec,decision_hash FROM harness.extension_decisions WHERE
+                """SELECT spec,decision_hash FROM runtime.extension_decisions WHERE
                 run_id=%s AND extension_id=%s AND extension_version=%s AND
                 invocation_fingerprint=%s""",
                 (run.run_id, spec.extension_id, spec.version, invocation.fingerprint()),
@@ -154,8 +154,8 @@ class PostgresExecutionStore(PostgresWriteStore):
                 row = await self._one(
                     conn,
                     (
-                        "SELECT o.principal,a.decided_by FROM harness.operations o JOIN "
-                        "harness.approvals a USING(approval_id) WHERE o.operation_id=%s"
+                        "SELECT o.principal,a.decided_by FROM runtime.operations o JOIN "
+                        "runtime.approvals a USING(approval_id) WHERE o.operation_id=%s"
                     ),
                     (operation_id,),
                 )
@@ -172,7 +172,7 @@ class PostgresExecutionStore(PostgresWriteStore):
         async with self._transaction() as conn:
             row = await self._one(
                 conn,
-                """INSERT INTO harness.read_windows VALUES(%s,%s,%s,
+                """INSERT INTO runtime.read_windows VALUES(%s,%s,%s,
                 date_trunc('minute',clock_timestamp()),1)
                 ON CONFLICT(tenant_id,subject_id,application_id) DO UPDATE SET
                 used=CASE WHEN read_windows.window_start=date_trunc('minute',clock_timestamp())
@@ -186,16 +186,16 @@ class PostgresExecutionStore(PostgresWriteStore):
     async def acquire_sse(self, actor: Principal) -> str:
         async with self._transaction() as conn:
             await conn.execute(
-                "SELECT tenant_id FROM harness.tenant_admission WHERE tenant_id=%s FOR UPDATE",
+                "SELECT tenant_id FROM runtime.tenant_admission WHERE tenant_id=%s FOR UPDATE",
                 (actor.tenant_id,),
             )
             await conn.execute(
-                "DELETE FROM harness.sse_connections WHERE expires_at<=clock_timestamp()"
+                "DELETE FROM runtime.sse_connections WHERE expires_at<=clock_timestamp()"
             )
             row = await self._one(
                 conn,
                 (
-                    "SELECT count(*) AS count FROM harness.sse_connections WHERE "
+                    "SELECT count(*) AS count FROM runtime.sse_connections WHERE "
                     "tenant_id=%s AND subject_id=%s AND application_id=%s"
                 ),
                 (actor.tenant_id, actor.subject_id, actor.application_id),
@@ -205,7 +205,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             token = uuid4().hex
             await conn.execute(
                 (
-                    "INSERT INTO harness.sse_connections "
+                    "INSERT INTO runtime.sse_connections "
                     "VALUES(%s,%s,%s,%s,clock_timestamp()+%s * interval '1 second')"
                 ),
                 (
@@ -223,7 +223,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             await self._one(
                 conn,
                 (
-                    "UPDATE harness.sse_connections SET "
+                    "UPDATE runtime.sse_connections SET "
                     "expires_at=clock_timestamp()+%s * interval '1 second' WHERE "
                     "token=%s AND tenant_id=%s AND subject_id=%s AND "
                     "application_id=%s AND expires_at>clock_timestamp() RETURNING "
@@ -240,7 +240,7 @@ class PostgresExecutionStore(PostgresWriteStore):
 
     async def release_sse(self, token: str) -> None:
         async with self._transaction() as conn:
-            await conn.execute("DELETE FROM harness.sse_connections WHERE token=%s", (token,))
+            await conn.execute("DELETE FROM runtime.sse_connections WHERE token=%s", (token,))
 
     async def register_worker(self, identity: str) -> None:
         async with self._transaction() as conn:
@@ -248,7 +248,7 @@ class PostgresExecutionStore(PostgresWriteStore):
                 await conn.execute(
                     (
                         "INSERT INTO "
-                        "harness.worker_registration(singleton,identity,state,process) "
+                        "runtime.worker_registration(singleton,identity,state,process) "
                         "VALUES(true,%s,'idle',%s) ON CONFLICT DO NOTHING RETURNING "
                         "identity"
                     ),
@@ -309,13 +309,13 @@ class PostgresExecutionStore(PostgresWriteStore):
                 from agent_runtime.adapters.context_postgres import PostgresContextSource
 
                 await PostgresContextSource(self).verify_summary(conn, run, owner, messages, purpose)
-                bound = await (await conn.execute("SELECT input_hash FROM harness.model_calls WHERE run_id=%s AND purpose_ref=%s",
+                bound = await (await conn.execute("SELECT input_hash FROM runtime.model_calls WHERE run_id=%s AND purpose_ref=%s",
                                                   (run.run_id, purpose.fingerprint()))).fetchone()
                 if bound and bound["input_hash"] != accounting_hash:
                     raise RuntimeFault("MODEL_PURPOSE_INPUT_CHANGED", 409)
             old = await (
                 await conn.execute(
-                    "SELECT * FROM harness.model_calls WHERE run_id=%s AND input_hash=%s",
+                    "SELECT * FROM runtime.model_calls WHERE run_id=%s AND input_hash=%s",
                     (run.run_id, accounting_hash),
                 )
             ).fetchone()
@@ -330,12 +330,12 @@ class PostgresExecutionStore(PostgresWriteStore):
                     raise RuntimeFault("MODEL_USAGE_BOUND_EXCEEDED", 429)
                 return ModelReservation(request=request, result=result)
             if purpose is not None:
-                used = await self._one(conn, "SELECT count(*) AS n FROM harness.model_calls WHERE run_id=%s AND purpose='context_summary'", (run.run_id,))
+                used = await self._one(conn, "SELECT count(*) AS n FROM runtime.model_calls WHERE run_id=%s AND purpose='context_summary'", (run.run_id,))
                 if used["n"] >= 1:
                     raise RuntimeFault("CONTEXT_SUMMARY_OPERATION_LIMIT", 429)
             draft = await (
                 await conn.execute(
-                    "SELECT 1 FROM harness.answer_drafts WHERE run_id=%s", (run.run_id,)
+                    "SELECT 1 FROM runtime.answer_drafts WHERE run_id=%s", (run.run_id,)
                 )
             ).fetchone()
             if draft:
@@ -387,7 +387,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             await conn.execute(
                 (
                     "INSERT INTO "
-                    "harness.model_calls(model_call_id,run_id,input_hash,request_finge"
+                    "runtime.model_calls(model_call_id,run_id,input_hash,request_finge"
                     "rprint,request,state) VALUES(%s,%s,%s,%s,%s,'dispatched')"
                 ),
                 (
@@ -399,12 +399,12 @@ class PostgresExecutionStore(PostgresWriteStore):
                 ),
             )
             if purpose is not None:
-                await conn.execute("UPDATE harness.model_calls SET purpose='context_summary',purpose_ref=%s,purpose_binding=%s WHERE model_call_id=%s",
+                await conn.execute("UPDATE runtime.model_calls SET purpose='context_summary',purpose_ref=%s,purpose_binding=%s WHERE model_call_id=%s",
                                    (purpose.fingerprint(), Jsonb(purpose.model_dump(mode="json")), request.model_call_id))
                 await self._audit(conn, run.principal, "model.context_summary_reserved", purpose.fingerprint())
             await conn.execute(
                 (
-                    "UPDATE harness.runs SET "
+                    "UPDATE runtime.runs SET "
                     "model_steps=model_steps+1,model_reserved_tokens=model_reserved_to"
                     "kens+%s WHERE run_id=%s"
                 ),
@@ -418,12 +418,12 @@ class PostgresExecutionStore(PostgresWriteStore):
     async def save_model_result(self, request: PreparedModelRequest, result: ModelResult) -> None:
         async with self._transaction() as conn:
             ref = await self._one(
-                conn, "SELECT owner_id FROM harness.runs WHERE run_id=%s", (request.context.run_id,)
+                conn, "SELECT owner_id FROM runtime.runs WHERE run_id=%s", (request.context.run_id,)
             )
             await self._lock_owned_run(conn, ref["owner_id"], request.context.run_id)
             call = await self._one(
                 conn,
-                "SELECT * FROM harness.model_calls WHERE model_call_id=%s FOR UPDATE",
+                "SELECT * FROM runtime.model_calls WHERE model_call_id=%s FOR UPDATE",
                 (request.model_call_id,),
             )
             if call["request_fingerprint"] != request.fingerprint():
@@ -433,7 +433,7 @@ class PostgresExecutionStore(PostgresWriteStore):
                     raise RuntimeFault("MODEL_RESULT_CONFLICT")
                 return
             await conn.execute(
-                "UPDATE harness.model_calls SET state='succeeded',result=%s WHERE model_call_id=%s",
+                "UPDATE runtime.model_calls SET state='succeeded',result=%s WHERE model_call_id=%s",
                 (Jsonb(result.model_dump(mode="json")), request.model_call_id),
             )
 
@@ -441,7 +441,7 @@ class PostgresExecutionStore(PostgresWriteStore):
         async with self._transaction() as conn:
             await conn.execute(
                 (
-                    "UPDATE harness.model_calls SET state='unknown',failure=%s WHERE "
+                    "UPDATE runtime.model_calls SET state='unknown',failure=%s WHERE "
                     "model_call_id=%s AND request_fingerprint=%s AND "
                     "state='dispatched'"
                 ),
@@ -482,7 +482,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             old = await (
                 await conn.execute(
                     (
-                        "SELECT * FROM harness.read_operations WHERE run_id=%s AND "
+                        "SELECT * FROM runtime.read_operations WHERE run_id=%s AND "
                         "logical_call_id=%s FOR UPDATE"
                     ),
                     (run.run_id, logical_id),
@@ -504,7 +504,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             count = await self._one(
                 conn,
                 (
-                    "SELECT count(*) AS count FROM harness.read_operations WHERE "
+                    "SELECT count(*) AS count FROM runtime.read_operations WHERE "
                     "run_id=%s AND tool_name=%s"
                 ),
                 (run.run_id, tool.name),
@@ -518,7 +518,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             await conn.execute(
                 (
                     "INSERT INTO "
-                    "harness.read_operations(operation_id,run_id,logical_call_id,tool_"
+                    "runtime.read_operations(operation_id,run_id,logical_call_id,tool_"
                     "name,spec_hash,args_hash,arguments,attempt_id,state) "
                     "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'dispatched')"
                 ),
@@ -534,7 +534,7 @@ class PostgresExecutionStore(PostgresWriteStore):
                 ),
             )
             await conn.execute(
-                "UPDATE harness.runs SET tool_dispatches=tool_dispatches+1 WHERE run_id=%s",
+                "UPDATE runtime.runs SET tool_dispatches=tool_dispatches+1 WHERE run_id=%s",
                 (run.run_id,),
             )
             await self._audit(conn, run.principal, "read.dispatch_intent", attempt_id)
@@ -546,16 +546,16 @@ class PostgresExecutionStore(PostgresWriteStore):
         async with self._transaction() as conn:
             ref = await self._one(
                 conn,
-                "SELECT run_id FROM harness.read_operations WHERE operation_id=%s",
+                "SELECT run_id FROM runtime.read_operations WHERE operation_id=%s",
                 (reservation.operation_id,),
             )
             owner = await self._one(
-                conn, "SELECT owner_id FROM harness.runs WHERE run_id=%s", (ref["run_id"],)
+                conn, "SELECT owner_id FROM runtime.runs WHERE run_id=%s", (ref["run_id"],)
             )
             await self._lock_owned_run(conn, owner["owner_id"], ref["run_id"])
             row = await self._one(
                 conn,
-                "SELECT * FROM harness.read_operations WHERE operation_id=%s FOR UPDATE",
+                "SELECT * FROM runtime.read_operations WHERE operation_id=%s FOR UPDATE",
                 (reservation.operation_id,),
             )
             if row["attempt_id"] != reservation.attempt_id:
@@ -570,7 +570,7 @@ class PostgresExecutionStore(PostgresWriteStore):
                 cost_status="unknown" if row["spec_hash"] in self.delegated_read_hashes else "not_billable",
             )
             await conn.execute(
-                "UPDATE harness.read_operations SET state=%s,receipt=%s WHERE operation_id=%s",
+                "UPDATE runtime.read_operations SET state=%s,receipt=%s WHERE operation_id=%s",
                 (
                     "failed" if error else "succeeded",
                     Jsonb(receipt.model_dump(mode="json")),
@@ -584,7 +584,7 @@ class PostgresExecutionStore(PostgresWriteStore):
     ) -> tuple[JsonSnapshot, JsonSnapshot]:
         async with self._transaction() as conn:
             op = await self._one(
-                conn, "SELECT * FROM harness.operations WHERE operation_id=%s", (operation_id,)
+                conn, "SELECT * FROM runtime.operations WHERE operation_id=%s", (operation_id,)
             )
             await self._authorized_run(conn, actor, op["run_id"])
             return await self._evidence.operation_state(conn, op)
@@ -619,7 +619,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             if row["status"] == "succeeded":
                 commit = await self._one(
                     conn,
-                    "SELECT candidate_hash FROM harness.commits WHERE run_id=%s",
+                    "SELECT candidate_hash FROM runtime.commits WHERE run_id=%s",
                     (run.run_id,),
                 )
                 if commit["candidate_hash"] != digest:
@@ -628,7 +628,7 @@ class PostgresExecutionStore(PostgresWriteStore):
             await self._check_execution(conn, run.principal, owner, row, session)
             call = await self._one(
                 conn,
-                "SELECT * FROM harness.model_calls WHERE run_id=%s AND model_call_id=%s",
+                "SELECT * FROM runtime.model_calls WHERE run_id=%s AND model_call_id=%s",
                 (run.run_id, candidate.model_call_id),
             )
             if self.answer_authority is not None:
@@ -645,9 +645,9 @@ class PostgresExecutionStore(PostgresWriteStore):
             blocked = await (
                 await conn.execute(
                     (
-                        "SELECT 1 FROM harness.operations WHERE run_id=%s AND "
+                        "SELECT 1 FROM runtime.operations WHERE run_id=%s AND "
                         "(state<>'succeeded' OR output_error IS NOT NULL) UNION ALL "
-                        "SELECT 1 FROM harness.read_operations WHERE run_id=%s AND "
+                        "SELECT 1 FROM runtime.read_operations WHERE run_id=%s AND "
                         "state<>'succeeded' LIMIT 1"
                     ),
                     (run.run_id, run.run_id),
@@ -657,7 +657,7 @@ class PostgresExecutionStore(PostgresWriteStore):
                 raise RuntimeFault("TOOL_EVIDENCE_NOT_COMPLETE")
             old = await (
                 await conn.execute(
-                    "SELECT * FROM harness.answer_drafts WHERE run_id=%s FOR UPDATE", (run.run_id,)
+                    "SELECT * FROM runtime.answer_drafts WHERE run_id=%s FOR UPDATE", (run.run_id,)
                 )
             ).fetchone()
             if old:
@@ -672,7 +672,7 @@ class PostgresExecutionStore(PostgresWriteStore):
                 await conn.execute(
                     (
                         "INSERT INTO "
-                        "harness.answer_drafts(run_id,draft_id,model_attempt_id,candidate_"
+                        "runtime.answer_drafts(run_id,draft_id,model_attempt_id,candidate_"
                         "hash,candidate,state) VALUES(%s,%s,%s,%s,%s,'published')"
                     ),
                     (
@@ -701,7 +701,7 @@ class PostgresExecutionStore(PostgresWriteStore):
                 if row["status"] == "succeeded":
                     commit = await self._one(
                         conn,
-                        "SELECT candidate_hash FROM harness.commits WHERE run_id=%s",
+                        "SELECT candidate_hash FROM runtime.commits WHERE run_id=%s",
                         (run.run_id,),
                     )
                     if commit["candidate_hash"] != digest:
@@ -710,7 +710,7 @@ class PostgresExecutionStore(PostgresWriteStore):
                 await self._check_execution(conn, run.principal, owner, row, session)
                 draft = await self._one(
                     conn,
-                    "SELECT * FROM harness.answer_drafts WHERE run_id=%s FOR UPDATE",
+                    "SELECT * FROM runtime.answer_drafts WHERE run_id=%s FOR UPDATE",
                     (run.run_id,),
                 )
                 if self.answer_authority is not None:
@@ -738,7 +738,7 @@ class PostgresExecutionStore(PostgresWriteStore):
                 )
                 offset += len(delta)
                 await conn.execute(
-                    "UPDATE harness.answer_drafts SET published_offset=%s WHERE run_id=%s",
+                    "UPDATE runtime.answer_drafts SET published_offset=%s WHERE run_id=%s",
                     (offset, run.run_id),
                 )
 
@@ -753,7 +753,7 @@ class PostgresExecutionStore(PostgresWriteStore):
         # 业务commit已存在时直接走唯一提交校验，不重复发布草稿。
         async with self._transaction() as conn:
             committed = await (
-                await conn.execute("SELECT 1 FROM harness.commits WHERE run_id=%s", (run.run_id,))
+                await conn.execute("SELECT 1 FROM runtime.commits WHERE run_id=%s", (run.run_id,))
             ).fetchone()
         if not committed:
             await self.stage_answer(identity, run, candidate)
@@ -765,8 +765,8 @@ class PostgresExecutionStore(PostgresWriteStore):
             row = await self._one(
                 conn,
                 (
-                    "SELECT to_regclass('harness_checkpoint.checkpoints') IS NOT NULL "
-                    "AND to_regclass('harness_checkpoint.checkpoint_migrations') IS "
+                    "SELECT to_regclass('runtime_checkpoint.checkpoints') IS NOT NULL "
+                    "AND to_regclass('runtime_checkpoint.checkpoint_migrations') IS "
                     "NOT NULL AS installed"
                 ),
             )
@@ -775,7 +775,7 @@ class PostgresExecutionStore(PostgresWriteStore):
                 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
                 version = await self._one(
-                    conn, "SELECT max(v) AS version FROM harness_checkpoint.checkpoint_migrations"
+                    conn, "SELECT max(v) AS version FROM runtime_checkpoint.checkpoint_migrations"
                 )
                 health["checkpoint"] = version["version"] == len(AsyncPostgresSaver.MIGRATIONS) - 1
         return health

@@ -71,8 +71,8 @@ def load_retrieval_runtime(
         raise ModelConfigurationError("RETRIEVAL_GOVERNANCE_REQUIRED")
     try:
         values = model_values(root)
-        config_ref = values.get("HARNESS_RETRIEVAL_MODELS_FILE", "")
-        evidence_ref = values.get("HARNESS_RETRIEVAL_EVIDENCE_FILE", "")
+        config_ref = values.get("AGENT_RUNTIME_RETRIEVAL_MODELS_FILE", "")
+        evidence_ref = values.get("AGENT_RUNTIME_RETRIEVAL_EVIDENCE_FILE", "")
         if not config_ref or not evidence_ref:
             raise ModelConfigurationError("RETRIEVAL_CONFIGURATION_REQUIRED")
         configuration = RetrievalModelConfiguration.model_validate(_json_file(root, config_ref))
@@ -80,8 +80,8 @@ def load_retrieval_runtime(
 
         def select(task: RetrievalTask) -> RetrievalModelBinding:
             current = model_values(root)
-            if (current.get("HARNESS_RETRIEVAL_MODELS_FILE") != config_ref
-                or current.get("HARNESS_RETRIEVAL_EVIDENCE_FILE") != evidence_ref):
+            if (current.get("AGENT_RUNTIME_RETRIEVAL_MODELS_FILE") != config_ref
+                or current.get("AGENT_RUNTIME_RETRIEVAL_EVIDENCE_FILE") != evidence_ref):
                 raise ModelConfigurationError("RETRIEVAL_CONFIGURATION_CHANGED")
             active = RetrievalModelConfiguration.model_validate(_json_file(root, config_ref))
             if JsonSnapshot.capture(active.model_dump(mode="json")) != original:

@@ -44,7 +44,7 @@ class PostgresIndexRepository:
     async def _audit(self, conn: Connection, actor: Principal, kb_id: str,
                      action: str, resource: str, details: dict[str, object]) -> None:
         await conn.execute(
-            "INSERT INTO harness_rag.index_audit(tenant_id,application_id,knowledge_base_id,"
+            "INSERT INTO runtime_rag.index_audit(tenant_id,application_id,knowledge_base_id,"
             "subject_id,action,resource_id,details) VALUES(%s,%s,%s,%s,%s,%s,%s)",
             (actor.tenant_id, actor.application_id, kb_id, actor.subject_id, action, resource, Jsonb(details)),
         )
@@ -52,8 +52,8 @@ class PostgresIndexRepository:
     async def _versions(self, conn: Connection, actor: Principal, kb_id: str,
                         version_ids: tuple[str, ...]) -> None:
         rows = await (await conn.execute(
-            "SELECT j.document_id,v.version_id FROM harness_rag.document_versions v "
-            "JOIN harness_rag.ingestion_jobs j ON j.job_id=v.job_id "
+            "SELECT j.document_id,v.version_id FROM runtime_rag.document_versions v "
+            "JOIN runtime_rag.ingestion_jobs j ON j.job_id=v.job_id "
             "WHERE v.version_id=ANY(%s) AND j.tenant_id=%s AND j.application_id=%s "
             "AND j.knowledge_base_id=%s AND j.state='succeeded' ORDER BY j.document_id,v.version_id",
             (list(version_ids), actor.tenant_id, actor.application_id, kb_id),
@@ -65,9 +65,9 @@ class PostgresIndexRepository:
 
     async def _members(self, conn: Connection, version_ids: tuple[str, ...]) -> tuple[IndexMember, ...]:
         rows = await (await conn.execute(
-            "SELECT c.chunk_id,c.version_id,j.document_id,c.body_hash,c.body FROM harness_rag.chunks c "
-            "JOIN harness_rag.document_versions v ON v.version_id=c.version_id "
-            "JOIN harness_rag.ingestion_jobs j ON j.job_id=v.job_id "
+            "SELECT c.chunk_id,c.version_id,j.document_id,c.body_hash,c.body FROM runtime_rag.chunks c "
+            "JOIN runtime_rag.document_versions v ON v.version_id=c.version_id "
+            "JOIN runtime_rag.ingestion_jobs j ON j.job_id=v.job_id "
             "WHERE c.version_id=ANY(%s) ORDER BY c.chunk_id LIMIT 1001", (list(version_ids),),
         )).fetchall()
         if not rows or len(rows) > 1000:
@@ -76,7 +76,7 @@ class PostgresIndexRepository:
         if any(m.body_hash != canonical_hash(m.body) for m in members):
             raise RuntimeFault("INDEX_AUTHORITY_HASH_MISMATCH", 409)
         expected = await (await conn.execute(
-            "SELECT sum(chunk_count) AS count FROM harness_rag.document_versions WHERE version_id=ANY(%s)",
+            "SELECT sum(chunk_count) AS count FROM runtime_rag.document_versions WHERE version_id=ANY(%s)",
             (list(version_ids),),
         )).fetchone()
         if expected is None or expected["count"] != len(members):
@@ -86,7 +86,7 @@ class PostgresIndexRepository:
     async def _job(self, conn: Connection, actor: Principal, job_id: str,
                    *, owner_only: bool = True, require_versions: bool = True) -> Row:
         hint = await (await conn.execute(
-            "SELECT * FROM harness_rag.index_jobs WHERE job_id=%s AND tenant_id=%s AND application_id=%s",
+            "SELECT * FROM runtime_rag.index_jobs WHERE job_id=%s AND tenant_id=%s AND application_id=%s",
             (job_id, actor.tenant_id, actor.application_id),
         )).fetchone()
         if hint is None or (owner_only and hint["subject_id"] != actor.subject_id):
@@ -95,7 +95,7 @@ class PostgresIndexRepository:
         if require_versions:
             await self._versions(conn, actor, hint["knowledge_base_id"], tuple(hint["version_ids"]))
         row = await (await conn.execute(
-            "SELECT * FROM harness_rag.index_jobs WHERE job_id=%s FOR UPDATE", (job_id,),
+            "SELECT * FROM runtime_rag.index_jobs WHERE job_id=%s FOR UPDATE", (job_id,),
         )).fetchone()
         if row is None:
             raise RuntimeFault("INDEX_JOB_NOT_FOUND", 404)
@@ -111,7 +111,7 @@ class PostgresIndexRepository:
             await self.permissions.authorize_in_transaction(conn, actor, kb_id)
             await self._versions(conn, actor, kb_id, request.version_ids)
             old = await (await conn.execute(
-                "SELECT * FROM harness_rag.index_jobs WHERE tenant_id=%s AND application_id=%s "
+                "SELECT * FROM runtime_rag.index_jobs WHERE tenant_id=%s AND application_id=%s "
                 "AND knowledge_base_id=%s AND request_id=%s FOR UPDATE",
                 (actor.tenant_id, actor.application_id, kb_id, request.request_id),
             )).fetchone()
@@ -136,7 +136,7 @@ class PostgresIndexRepository:
                 deadline=now["now"] + timedelta(seconds=binding.profile.build_timeout_seconds),
             )
             row = await (await conn.execute(
-                "INSERT INTO harness_rag.index_jobs(job_id,generation_id,tenant_id,application_id,"
+                "INSERT INTO runtime_rag.index_jobs(job_id,generation_id,tenant_id,application_id,"
                 "knowledge_base_id,subject_id,request_id,fingerprint,version_ids,binding,scope,"
                 "members_hash,chunk_count,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued') "
                 "RETURNING *",
@@ -147,7 +147,7 @@ class PostgresIndexRepository:
             )).fetchone()
             for member in members:
                 await conn.execute(
-                    "INSERT INTO harness_rag.generation_members VALUES(%s,%s,%s,%s)",
+                    "INSERT INTO runtime_rag.generation_members VALUES(%s,%s,%s,%s)",
                     (generation, member.chunk_id, member.version_id, member.body_hash),
                 )
             await self._audit(conn, actor, kb_id, "index_created", job_id,
@@ -171,7 +171,7 @@ class PostgresIndexRepository:
             if row["state"] != "queued":
                 raise RuntimeFault("INDEX_JOB_BUSY", 409)
             await self._deadline(conn, row)
-            await conn.execute("UPDATE harness_rag.index_jobs SET state='building',"
+            await conn.execute("UPDATE runtime_rag.index_jobs SET state='building',"
                                "updated_at=clock_timestamp() WHERE job_id=%s", (job_id,))
             await self._audit(conn, actor, row["knowledge_base_id"], "index_claimed", job_id, {})
 
@@ -210,7 +210,7 @@ class PostgresIndexRepository:
             self._building(row)
             if row["batches_written"] != expected or expected >= row["batches_expected"]:
                 raise RuntimeFault("INDEX_PROGRESS_CONFLICT", 409)
-            await conn.execute("UPDATE harness_rag.index_jobs SET batches_written=batches_written+1,"
+            await conn.execute("UPDATE runtime_rag.index_jobs SET batches_written=batches_written+1,"
                                "updated_at=clock_timestamp() WHERE job_id=%s", (job_id,))
 
     async def plan(self, actor: Principal, job_id: str, batches: int) -> None:
@@ -221,7 +221,7 @@ class PostgresIndexRepository:
             self._building(row)
             if row["batches_expected"] != 0 or row["batches_written"] != 0:
                 raise RuntimeFault("INDEX_BATCH_PLAN_CONFLICT", 409)
-            await conn.execute("UPDATE harness_rag.index_jobs SET batches_expected=%s "
+            await conn.execute("UPDATE runtime_rag.index_jobs SET batches_expected=%s "
                                "WHERE job_id=%s", (batches, job_id))
 
     async def ready(self, actor: Principal, job_id: str, proof: IndexReadiness) -> IndexJob:
@@ -240,12 +240,12 @@ class PostgresIndexRepository:
                 raise RuntimeFault("INDEX_READINESS_REJECTED", 409)
             calls = await (await conn.execute(
                 "SELECT count(*) AS count,count(*) FILTER(WHERE state='succeeded' AND task_type='embedding') "
-                "AS succeeded FROM harness_rag.model_calls WHERE context_id=%s", (job.scope.context_id,),
+                "AS succeeded FROM runtime_rag.model_calls WHERE context_id=%s", (job.scope.context_id,),
             )).fetchone()
             if calls is None or calls["count"] != row["batches_expected"] or calls["succeeded"] != calls["count"]:
                 raise RuntimeFault("INDEX_MODEL_RECEIPTS_INCOMPLETE", 409)
             updated = await (await conn.execute(
-                "UPDATE harness_rag.index_jobs SET state='ready',readiness=%s,updated_at=clock_timestamp() "
+                "UPDATE runtime_rag.index_jobs SET state='ready',readiness=%s,updated_at=clock_timestamp() "
                 "WHERE job_id=%s RETURNING *", (Jsonb(proof.model_dump(mode="json")), job_id),
             )).fetchone()
             await self._audit(conn, actor, job.knowledge_base_id, "index_ready", job_id,
@@ -266,7 +266,7 @@ class PostgresIndexRepository:
             row = await self._job(conn, actor, job_id, require_versions=False)
             if row["state"] != "building":
                 return
-            await conn.execute("UPDATE harness_rag.index_jobs SET state='failed',error_code=%s,"
+            await conn.execute("UPDATE runtime_rag.index_jobs SET state='failed',error_code=%s,"
                                "updated_at=clock_timestamp() WHERE job_id=%s", (code, job_id))
             await self._audit(conn, actor, row["knowledge_base_id"], "index_failed", job_id, {"code": code})
 
@@ -283,21 +283,21 @@ class PostgresIndexRepository:
                                            "binding": job.binding.content_hash(), "members": job.members_hash})
             snapshot_id = "snapshot-" + job.generation_id
             result = await (await conn.execute(
-                "INSERT INTO harness_rag.knowledge_snapshots(snapshot_id,tenant_id,application_id,"
+                "INSERT INTO runtime_rag.knowledge_snapshots(snapshot_id,tenant_id,application_id,"
                 "knowledge_base_id,generation_id,content_hash,state) VALUES(%s,%s,%s,%s,%s,%s,'published') "
                 "ON CONFLICT DO NOTHING RETURNING *",
                 (snapshot_id, actor.tenant_id, actor.application_id, job.knowledge_base_id,
                  job.generation_id, content_hash),
             )).fetchone()
             if result is None:
-                result = await (await conn.execute("SELECT * FROM harness_rag.knowledge_snapshots "
+                result = await (await conn.execute("SELECT * FROM runtime_rag.knowledge_snapshots "
                                                    "WHERE snapshot_id=%s", (snapshot_id,))).fetchone()
                 if result is None or result["state"] != "published" or result["content_hash"] != content_hash:
                     raise RuntimeFault("SNAPSHOT_PUBLICATION_CONFLICT", 409)
                 return snapshot_view(result)
             await conn.execute(
-                "INSERT INTO harness_rag.snapshot_members SELECT %s,chunk_id,version_id,body_hash "
-                "FROM harness_rag.generation_members WHERE generation_id=%s", (snapshot_id, job.generation_id),
+                "INSERT INTO runtime_rag.snapshot_members SELECT %s,chunk_id,version_id,body_hash "
+                "FROM runtime_rag.generation_members WHERE generation_id=%s", (snapshot_id, job.generation_id),
             )
             await self._audit(conn, actor, job.knowledge_base_id, "snapshot_published", snapshot_id,
                               {"content_hash": content_hash})
@@ -306,14 +306,14 @@ class PostgresIndexRepository:
     async def _snapshot(self, conn: Connection, actor: Principal, snapshot_id: str,
                         *, require_versions: bool = True) -> tuple[Row, Row]:
         hint = await (await conn.execute(
-            "SELECT j.job_id FROM harness_rag.knowledge_snapshots s JOIN harness_rag.index_jobs j "
+            "SELECT j.job_id FROM runtime_rag.knowledge_snapshots s JOIN runtime_rag.index_jobs j "
             "ON j.generation_id=s.generation_id WHERE s.snapshot_id=%s AND s.tenant_id=%s AND s.application_id=%s",
             (snapshot_id, actor.tenant_id, actor.application_id),
         )).fetchone()
         if hint is None:
             raise RuntimeFault("SNAPSHOT_NOT_FOUND", 404)
         job = await self._job(conn, actor, hint["job_id"], owner_only=False, require_versions=require_versions)
-        row = await (await conn.execute("SELECT * FROM harness_rag.knowledge_snapshots "
+        row = await (await conn.execute("SELECT * FROM runtime_rag.knowledge_snapshots "
                                        "WHERE snapshot_id=%s FOR UPDATE", (snapshot_id,))).fetchone()
         if row is None:
             raise RuntimeFault("SNAPSHOT_NOT_FOUND", 404)
@@ -326,11 +326,11 @@ class PostgresIndexRepository:
             if snapshot["state"] != "published" or job["state"] != "ready":
                 raise RuntimeFault("SNAPSHOT_NOT_READY", 409)
             kb_id = job["knowledge_base_id"]
-            await conn.execute("INSERT INTO harness_rag.active_snapshots(tenant_id,application_id,"
+            await conn.execute("INSERT INTO runtime_rag.active_snapshots(tenant_id,application_id,"
                                "knowledge_base_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",
                                (actor.tenant_id, actor.application_id, kb_id))
             updated = await (await conn.execute(
-                "UPDATE harness_rag.active_snapshots SET snapshot_id=%s,revision=revision+1 "
+                "UPDATE runtime_rag.active_snapshots SET snapshot_id=%s,revision=revision+1 "
                 "WHERE tenant_id=%s AND application_id=%s AND knowledge_base_id=%s AND revision=%s "
                 "AND snapshot_id IS NOT DISTINCT FROM %s RETURNING revision",
                 (snapshot_id, actor.tenant_id, actor.application_id, kb_id, expected_revision, expected_snapshot),
@@ -346,7 +346,7 @@ class PostgresIndexRepository:
         async with self.uow.transaction() as conn:
             await self.permissions.authorize_in_transaction(conn, actor, kb_id)
             updated = await (await conn.execute(
-                "UPDATE harness_rag.active_snapshots SET snapshot_id=NULL,revision=revision+1 "
+                "UPDATE runtime_rag.active_snapshots SET snapshot_id=NULL,revision=revision+1 "
                 "WHERE tenant_id=%s AND application_id=%s AND knowledge_base_id=%s "
                 "AND snapshot_id=%s AND revision=%s RETURNING revision",
                 (actor.tenant_id, actor.application_id, kb_id, expected_snapshot, expected_revision),
@@ -360,22 +360,22 @@ class PostgresIndexRepository:
     async def offline(self, actor: Principal, snapshot_id: str) -> None:
         async with self.uow.transaction() as conn:
             snapshot, job = await self._snapshot(conn, actor, snapshot_id, require_versions=False)
-            active = await (await conn.execute("SELECT snapshot_id FROM harness_rag.active_snapshots "
+            active = await (await conn.execute("SELECT snapshot_id FROM runtime_rag.active_snapshots "
                                                "WHERE snapshot_id=%s FOR UPDATE", (snapshot_id,))).fetchone()
             if active is not None:
                 raise RuntimeFault("SNAPSHOT_STILL_ACTIVE", 409)
             if snapshot["state"] == "offline":
                 return
-            await conn.execute("UPDATE harness_rag.knowledge_snapshots SET state='offline' "
+            await conn.execute("UPDATE runtime_rag.knowledge_snapshots SET state='offline' "
                                "WHERE snapshot_id=%s", (snapshot_id,))
-            await conn.execute("UPDATE harness_rag.index_jobs SET state='offline',updated_at=clock_timestamp() "
+            await conn.execute("UPDATE runtime_rag.index_jobs SET state='offline',updated_at=clock_timestamp() "
                                "WHERE job_id=%s", (job["job_id"],))
             await self._audit(conn, actor, job["knowledge_base_id"], "snapshot_offline", snapshot_id, {})
 
     async def active(self, actor: Principal, kb_id: str) -> dict[str, object]:
         async with self.uow.transaction() as conn:
             await self.permissions.authorize_in_transaction(conn, actor, kb_id)
-            row = await (await conn.execute("SELECT snapshot_id,revision FROM harness_rag.active_snapshots "
+            row = await (await conn.execute("SELECT snapshot_id,revision FROM runtime_rag.active_snapshots "
                                            "WHERE tenant_id=%s AND application_id=%s AND knowledge_base_id=%s",
                                            (actor.tenant_id, actor.application_id, kb_id))).fetchone()
             return {"snapshot_id": row["snapshot_id"], "revision": row["revision"]} if row else {

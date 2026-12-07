@@ -38,53 +38,53 @@ def load_server_settings(root: Path) -> ServerSettings:
         key: value for key, value in dotenv_values(root / ".env").items() if value is not None
     }
     values.update(os.environ)
-    dsn = values.get("HARNESS_DATABASE_DSN", "")
-    auth_mode = values.get("HARNESS_AUTH_MODE", "development").strip() or "development"
-    identity = values.get("HARNESS_DEV_IDENTITY_FILE", "")
-    jwt_secret = values.get("HARNESS_JWT_SECRET", "")
+    dsn = values.get("AGENT_RUNTIME_DATABASE_DSN", "")
+    auth_mode = values.get("AGENT_RUNTIME_AUTH_MODE", "development").strip() or "development"
+    identity = values.get("AGENT_RUNTIME_DEV_IDENTITY_FILE", "")
+    jwt_secret = values.get("AGENT_RUNTIME_JWT_SECRET", "")
     if not dsn:
-        raise ValueError("请在工作区 .env 设置 HARNESS_DATABASE_DSN")
+        raise ValueError("请在工作区 .env 设置 AGENT_RUNTIME_DATABASE_DSN")
     if auth_mode == "development" and not identity:
-        raise ValueError("development 模式请在工作区 .env 设置 HARNESS_DEV_IDENTITY_FILE")
+        raise ValueError("development 模式请在工作区 .env 设置 AGENT_RUNTIME_DEV_IDENTITY_FILE")
     if auth_mode == "jwt" and not jwt_secret:
-        raise ValueError("jwt 模式请在工作区 .env 设置 HARNESS_JWT_SECRET")
-    profile = values.get("HARNESS_ADMISSION_PROFILE_FILE")
+        raise ValueError("jwt 模式请在工作区 .env 设置 AGENT_RUNTIME_JWT_SECRET")
+    profile = values.get("AGENT_RUNTIME_ADMISSION_PROFILE_FILE")
     admission = AdmissionProfile()
     if profile:
         admission = AdmissionProfile.model_validate_json(
             (root / profile).read_text(encoding="utf-8")
         )
-    raw_profiles = values.get("HARNESS_AGENT_PROFILES", "").strip()
+    raw_profiles = values.get("AGENT_RUNTIME_AGENT_PROFILES", "").strip()
     if raw_profiles:
         profiles = tuple(dict.fromkeys(item.strip() for item in raw_profiles.split(",") if item.strip()))
     else:
-        selected = values.get("HARNESS_AGENT_PROFILE", "assistant").strip() or "assistant"
+        selected = values.get("AGENT_RUNTIME_AGENT_PROFILE", "assistant").strip() or "assistant"
         profiles = (selected,)
     if not profiles:
         profiles = ("assistant",)
     selected = profiles[0]
     retention = RetentionPolicy()
-    retention_ref = values.get("HARNESS_RETENTION_PROFILE_FILE")
-    activation_ref = values.get("HARNESS_ACTIVATION_DIRECTORY")
+    retention_ref = values.get("AGENT_RUNTIME_RETENTION_PROFILE_FILE")
+    activation_ref = values.get("AGENT_RUNTIME_ACTIVATION_DIRECTORY")
     if retention_ref:
         retention = RetentionPolicy.model_validate_json((root / retention_ref).read_text("utf-8"))
     for profile_name in profiles:
         if not (root / "config" / "agents" / f"{profile_name}.json").is_file():
             raise ValueError(f"未找到 Agent 配置: config/agents/{profile_name}.json")
-    raw_plugins = values.get("HARNESS_PLUGIN_MODULES", "")
+    raw_plugins = values.get("AGENT_RUNTIME_PLUGIN_MODULES", "")
     plugins = tuple(item.strip() for item in raw_plugins.split(",") if item.strip())
-    max_slots = int(values.get("HARNESS_WORKER_MAX_CONCURRENT_RUNS", "1"))
+    max_slots = int(values.get("AGENT_RUNTIME_WORKER_MAX_CONCURRENT_RUNS", "1"))
     return ServerSettings(
         agent_profile=selected,
         agent_profiles=profiles,
-        rag_enabled=values.get("HARNESS_RAG_ENABLED", "false").lower() == "true",
+        rag_enabled=values.get("AGENT_RUNTIME_RAG_ENABLED", "false").lower() == "true",
         database_dsn=SecretStr(dsn),
-        environment=values.get("HARNESS_ENVIRONMENT", "development"),
+        environment=values.get("AGENT_RUNTIME_ENVIRONMENT", "development"),
         auth_mode=auth_mode,
         identity_file=(root / identity).resolve() if identity else None,
         jwt_secret=SecretStr(jwt_secret) if jwt_secret else None,
-        jwt_issuer=values.get("HARNESS_JWT_ISSUER") or None,
-        jwt_audience=values.get("HARNESS_JWT_AUDIENCE") or None,
+        jwt_issuer=values.get("AGENT_RUNTIME_JWT_ISSUER") or None,
+        jwt_audience=values.get("AGENT_RUNTIME_JWT_AUDIENCE") or None,
         admission=admission,
         retention=retention,
         activation_directory=(root / activation_ref).resolve() if activation_ref else None,

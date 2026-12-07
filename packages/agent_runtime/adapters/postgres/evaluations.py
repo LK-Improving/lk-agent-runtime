@@ -25,7 +25,7 @@ class PostgresEvaluationContexts:
                   *, exclusive: bool = False) -> Row:
         self.store._role(actor, "evaluator")
         return await self.store._one(conn,
-            "SELECT * FROM harness.evaluation_contexts WHERE context_id=%s AND tenant_id=%s "
+            "SELECT * FROM runtime.evaluation_contexts WHERE context_id=%s AND tenant_id=%s "
             "AND subject_id=%s AND application_id=%s" + (" FOR UPDATE" if exclusive else " FOR SHARE"),
             (context_id, actor.tenant_id, actor.subject_id, actor.application_id))
 
@@ -110,7 +110,7 @@ class PostgresEvaluationContexts:
             if not now < request.expires_at <= now + timedelta(seconds=profile.max_lifetime_seconds):
                 raise RuntimeFault("INVALID_EVALUATION_EXPIRY", 422)
             count = await self.store._one(conn,
-                "SELECT count(*) AS used FROM harness.evaluation_contexts WHERE tenant_id=%s "
+                "SELECT count(*) AS used FROM runtime.evaluation_contexts WHERE tenant_id=%s "
                 "AND application_id=%s AND subject_id=%s AND revoked_at IS NULL "
                 "AND expires_at>clock_timestamp()",
                 (actor.tenant_id, actor.application_id, actor.subject_id))
@@ -124,7 +124,7 @@ class PostgresEvaluationContexts:
                 environment_profile_hash=manifest.environment_profile_hash,
                 resource_scopes=request.resource_scopes, expires_at=request.expires_at,
                 admission_version=profile.version, limits=request.limits)
-            await conn.execute("INSERT INTO harness.evaluation_contexts "
+            await conn.execute("INSERT INTO runtime.evaluation_contexts "
                 "(context_id,tenant_id,subject_id,application_id,release_id,context,expires_at) "
                 "VALUES(%s,%s,%s,%s,%s,%s,%s)",
                 (context.context_id, actor.tenant_id, actor.subject_id, actor.application_id,
@@ -136,11 +136,11 @@ class PostgresEvaluationContexts:
                       kind: Literal["session", "run"]) -> None:
         # 调用者已持有context独占锁；计数与资源创建同事务，失败回滚，不在恢复时重计。
         if kind == "session":
-            sql = ("UPDATE harness.evaluation_contexts SET session_count=session_count+1 "
+            sql = ("UPDATE runtime.evaluation_contexts SET session_count=session_count+1 "
                    "WHERE context_id=%s AND session_count<%s RETURNING context_id")
             limit = min(context.limits.max_sessions, self.store.profile.evaluation.limits.max_sessions)
         else:
-            sql = ("UPDATE harness.evaluation_contexts SET run_count=run_count+1 "
+            sql = ("UPDATE runtime.evaluation_contexts SET run_count=run_count+1 "
                    "WHERE context_id=%s AND run_count<%s RETURNING context_id")
             limit = min(context.limits.max_runs, self.store.profile.evaluation.limits.max_runs)
         if await (await conn.execute(sql, (context.context_id, limit))).fetchone() is None:
@@ -167,16 +167,16 @@ class PostgresEvaluationContexts:
             if request.expected_manifest_hash != context.manifest_hash:
                 raise RuntimeFault("EVALUATION_MANIFEST_MISMATCH", 409)
             digest = canonical_hash(request.model_dump(mode="json", exclude={"request_id"}))
-            old = await (await conn.execute("SELECT request_hash FROM harness.evaluation_revocations "
+            old = await (await conn.execute("SELECT request_hash FROM runtime.evaluation_revocations "
                 "WHERE context_id=%s AND request_id=%s", (context_id, request.request_id))).fetchone()
             if old is not None:
                 if old["request_hash"] != digest:
                     raise RuntimeFault("EVALUATION_REVOCATION_CONFLICT", 409)
                 return await self.view(conn, actor, context_id)
-            await conn.execute("INSERT INTO harness.evaluation_revocations "
+            await conn.execute("INSERT INTO runtime.evaluation_revocations "
                 "(context_id,request_id,request_hash) VALUES(%s,%s,%s)",
                 (context_id, request.request_id, digest))
-            await conn.execute("UPDATE harness.evaluation_contexts SET "
+            await conn.execute("UPDATE runtime.evaluation_contexts SET "
                 "revoked_at=COALESCE(revoked_at,clock_timestamp()) WHERE context_id=%s", (context_id,))
             await self.store._audit(conn, actor, "evaluation.revoked", context_id)
             return await self.view(conn, actor, context_id)

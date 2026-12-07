@@ -41,7 +41,7 @@ class PostgresSummaryStore:
 
     async def _model_proof(self, conn: Connection, run: ClaimedRun, candidate: SummaryCandidate,
                            creator_run_id: str) -> PreparedModelRequest:
-        call = await self.execution._one(conn, "SELECT * FROM harness.model_calls WHERE run_id=%s AND model_call_id=%s",
+        call = await self.execution._one(conn, "SELECT * FROM runtime.model_calls WHERE run_id=%s AND model_call_id=%s",
                                          (creator_run_id, candidate.model_call_id))
         try:
             binding = ModelCallPurpose.model_validate(call["purpose_binding"])
@@ -77,14 +77,14 @@ class PostgresSummaryStore:
         snapshot = await source.load_in_transaction(conn, run, owner, profile)
         session = await self.execution._session(conn, run.principal, run.session_id, lock=True)
         row = await (await conn.execute("""SELECT s.*,r.status AS creator_status,t.revision AS turn_revision,g.candidate_hash AS staged_hash
-            FROM harness.session_summaries s JOIN harness.runs r ON r.run_id=s.commit_run_id
-            JOIN harness.commits c ON c.commit_id=s.commit_id AND c.run_id=s.commit_run_id
-            JOIN harness.turns t ON t.run_id=s.commit_run_id AND t.session_id=s.session_id
-            JOIN harness.summary_candidates g ON g.run_id=s.commit_run_id AND g.session_id=s.session_id
+            FROM runtime.session_summaries s JOIN runtime.runs r ON r.run_id=s.commit_run_id
+            JOIN runtime.commits c ON c.commit_id=s.commit_id AND c.run_id=s.commit_run_id
+            JOIN runtime.turns t ON t.run_id=s.commit_run_id AND t.session_id=s.session_id
+            JOIN runtime.summary_candidates g ON g.run_id=s.commit_run_id AND g.session_id=s.session_id
                 AND g.commit_id=s.commit_id AND g.state='committed'
             WHERE s.session_id=%s""", (run.session_id,))).fetchone()
         if row is None:
-            orphan = await (await conn.execute("SELECT 1 FROM harness.session_summaries WHERE session_id=%s", (run.session_id,))).fetchone()
+            orphan = await (await conn.execute("SELECT 1 FROM runtime.session_summaries WHERE session_id=%s", (run.session_id,))).fetchone()
             if session["summary_cursor_hash"] is not None or orphan is not None:
                 raise RuntimeFault("SUMMARY_CURSOR_CORRUPT", 409)
             return None
@@ -132,9 +132,9 @@ class PostgresSummaryStore:
             if previous is not None and len(candidate.purpose.covered_turn_ids) <= previous.covered_revision:
                 raise RuntimeFault("SUMMARY_CURSOR_NOT_ADVANCED", 409)
             session = await self.execution._session(conn, run.principal, run.session_id, lock=True)
-            current = await self.execution._one(conn, "SELECT expires_at,clock_timestamp() AS now FROM harness.runs WHERE run_id=%s", (run.run_id,))
+            current = await self.execution._one(conn, "SELECT expires_at,clock_timestamp() AS now FROM runtime.runs WHERE run_id=%s", (run.run_id,))
             digest = canonical_hash(candidate.model_dump(mode="json"))
-            old = await (await conn.execute("SELECT * FROM harness.summary_candidates WHERE run_id=%s FOR UPDATE", (run.run_id,))).fetchone()
+            old = await (await conn.execute("SELECT * FROM runtime.summary_candidates WHERE run_id=%s FOR UPDATE", (run.run_id,))).fetchone()
             if old is not None:
                 if (old["candidate_hash"] != digest or old["candidate_hash"] != canonical_hash(old["candidate"])
                     or old["expected_cursor_hash"] != session["summary_cursor_hash"]):
@@ -143,7 +143,7 @@ class PostgresSummaryStore:
                     raise RuntimeFault("SUMMARY_STAGE_UNAVAILABLE", 409)
                 return
             expires = min(current["expires_at"], current["now"] + timedelta(seconds=self.policy(run).stage_ttl_seconds))
-            await conn.execute("""INSERT INTO harness.summary_candidates
+            await conn.execute("""INSERT INTO runtime.summary_candidates
                 (run_id,session_id,source_revision,expected_cursor_hash,candidate,candidate_hash,expires_at)
                 VALUES(%s,%s,%s,%s,%s,%s,%s)""", (run.run_id, run.session_id, candidate.purpose.source_revision,
                 session["summary_cursor_hash"], Jsonb(candidate.model_dump(mode="json")), digest, expires))
@@ -156,7 +156,7 @@ class PostgresSummaryStore:
         session = await self.execution._session(conn, run.principal, run.session_id, lock=True)
         if session["revision"] != run.request.expected_revision:
             raise RuntimeFault("SUMMARY_SOURCE_CAS_CONFLICT", 409)
-        staged = await (await conn.execute("SELECT *,clock_timestamp() AS now FROM harness.summary_candidates WHERE run_id=%s FOR UPDATE", (run.run_id,))).fetchone()
+        staged = await (await conn.execute("SELECT *,clock_timestamp() AS now FROM runtime.summary_candidates WHERE run_id=%s FOR UPDATE", (run.run_id,))).fetchone()
         if staged is None:
             if session["summary_cursor_hash"] is not None:
                 await self._load_committed(conn, run, owner)
@@ -176,24 +176,24 @@ class PostgresSummaryStore:
         covered = len(candidate.purpose.covered_turn_ids)
         if previous is not None and covered <= previous.covered_revision:
             raise RuntimeFault("SUMMARY_CURSOR_NOT_ADVANCED", 409)
-        call = await self.execution._one(conn, "SELECT request,purpose,state FROM harness.model_calls WHERE run_id=%s AND model_call_id=%s", (run.run_id, answer.model_call_id))
+        call = await self.execution._one(conn, "SELECT request,purpose,state FROM runtime.model_calls WHERE run_id=%s AND model_call_id=%s", (run.run_id, answer.model_call_id))
         frame = canonical_json({"kind": "context_summary_data", **candidate.model_dump(mode="json")})
         request = PreparedModelRequest.model_validate(call["request"])
         if (call["purpose"] != "answer" or call["state"] != "succeeded"
             or not any(m.get("role") == "user" and m.get("content") == frame for m in request.messages.as_object_array())):
             raise RuntimeFault("SUMMARY_NOT_USED_BY_FINAL_ANSWER", 409)
         cursor = summary_cursor(candidate, covered, session["revision"] + 1, run.run_id, commit_id)
-        cas = await (await conn.execute("""UPDATE harness.sessions SET summary_cursor_hash=%s
+        cas = await (await conn.execute("""UPDATE runtime.sessions SET summary_cursor_hash=%s
             WHERE session_id=%s AND revision=%s AND summary_cursor_hash IS NOT DISTINCT FROM %s RETURNING session_id""",
             (cursor, run.session_id, staged["source_revision"], staged["expected_cursor_hash"]))).fetchone()
         if cas is None:
             raise RuntimeFault("SUMMARY_SOURCE_CAS_CONFLICT", 409)
-        await conn.execute("""INSERT INTO harness.session_summaries
+        await conn.execute("""INSERT INTO runtime.session_summaries
             (session_id,candidate,covered_revision,committed_revision,cursor_hash,commit_run_id,commit_id)
             VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(session_id) DO UPDATE SET
             candidate=EXCLUDED.candidate,covered_revision=EXCLUDED.covered_revision,
             committed_revision=EXCLUDED.committed_revision,cursor_hash=EXCLUDED.cursor_hash,
             commit_run_id=EXCLUDED.commit_run_id,commit_id=EXCLUDED.commit_id""",
             (run.session_id, Jsonb(candidate.model_dump(mode="json")), covered, session["revision"] + 1, cursor, run.run_id, commit_id))
-        await conn.execute("UPDATE harness.summary_candidates SET state='committed',commit_id=%s WHERE run_id=%s", (commit_id, run.run_id))
+        await conn.execute("UPDATE runtime.summary_candidates SET state='committed',commit_id=%s WHERE run_id=%s", (commit_id, run.run_id))
         await self.execution._audit(conn, run.principal, "summary.committed", cursor)

@@ -83,7 +83,7 @@ class PostgresReleaseActivation:
             require_publisher(await asyncio.to_thread(self.current_identity, actor), agent_id)
             row = await self.store._one(
                 conn,
-                """SELECT manifest_hash, manifest, agent_id FROM harness.releases
+                """SELECT manifest_hash, manifest, agent_id FROM runtime.releases
                    WHERE tenant_id=%s AND application_id=%s AND release_id=%s FOR SHARE""",
                 (*scope[:2], request.release_id),
             )
@@ -93,7 +93,7 @@ class PostgresReleaseActivation:
             evidence = await self.store._one(
                 conn,
                 """SELECT *, expires_at > clock_timestamp() AS live
-                   FROM harness.evaluation_contexts
+                   FROM runtime.evaluation_contexts
                    WHERE tenant_id=%s AND application_id=%s AND release_id=%s AND context_id=%s FOR SHARE""",
                 (*scope[:2], request.release_id, context.context_id),
             )
@@ -101,14 +101,14 @@ class PostgresReleaseActivation:
                     or PostgresEvaluationContexts.binding(evidence) != context):
                 raise RuntimeFault("ACTIVATION_EVALUATION_CONTEXT_INVALID")
             current = await (await conn.execute(
-                """SELECT release_id FROM harness.active_releases
+                """SELECT release_id FROM runtime.active_releases
                    WHERE tenant_id=%s AND application_id=%s AND agent_id=%s FOR UPDATE""", scope,
             )).fetchone()
             previous = current["release_id"] if current else None
             if previous != request.expected_active_release_id:
                 raise RuntimeFault("ACTIVATION_ACTIVE_RELEASE_CONFLICT")
             await conn.execute(
-                """INSERT INTO harness.active_releases (tenant_id, application_id, agent_id, release_id)
+                """INSERT INTO runtime.active_releases (tenant_id, application_id, agent_id, release_id)
                    VALUES (%s,%s,%s,%s) ON CONFLICT (tenant_id, application_id, agent_id)
                    DO UPDATE SET release_id=EXCLUDED.release_id""", (*scope, request.release_id),
             )

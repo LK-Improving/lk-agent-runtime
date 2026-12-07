@@ -66,7 +66,7 @@ def registered_knowledge(service: KnowledgeRetrieval) -> RegisteredRead:
             await service.authorize_result(run.principal, owner, run.run_id, result)
 
     spec = ToolSpec(
-        name="retrieve_knowledge", version="1", handler_ref="harness.knowledge.retrieve@1", effect=Effect.READ,
+        name="retrieve_knowledge", version="1", handler_ref="runtime.knowledge.retrieve@1", effect=Effect.READ,
         input_schema=KnowledgeInput.model_json_schema(), output_schema=KnowledgeOutput.model_json_schema(),
         authorization_policy_ref="knowledge-run-snapshot@1", timeout_ms=125000,
         cost=CostSpec(billable=True), sensitive_fields=("query", "results.evidence.body"),

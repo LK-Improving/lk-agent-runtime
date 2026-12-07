@@ -12,7 +12,7 @@
 - 启动本地 PostgreSQL：`docker compose -f deploy/compose.core.yaml up -d`
 - 显式初始化数据库：`uv run python -m agent_runtime.bootstrap.migrate` 与 `uv run python -m agent_runtime.bootstrap.checkpoints`（可选 RAG：`uv run python -m agent_runtime.bootstrap.migrate_retrieval`）
 - 本地启动服务：`uv run python -m apps.api`、`uv run python -m apps.worker`
-- 测试：`uv run pytest -m "not integration and not rag"`（真实 PG 集成测试需设置专用隔离库 `HARNESS_DUAL_BUSINESS_TEST_DSN` 后运行 `uv run pytest -m integration`）
+- 测试：`uv run pytest -m "not integration and not rag"`（真实 PG 集成测试需设置专用隔离库 `AGENT_RUNTIME_DUAL_BUSINESS_TEST_DSN` 后运行 `uv run pytest -m integration`）
 - Lint / 类型检查：`uv run ruff check .`、`uv run mypy`
 
 ## 最小上下文

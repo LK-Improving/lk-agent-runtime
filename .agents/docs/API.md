@@ -4,11 +4,11 @@
 
 ## 1. 基础信息与通用约定
 
-- **监听地址**：`http://127.0.0.1:18080`（仅本机监听，FastAPI `title="Agent Harness"`，`version="0.1.0"`）。
+- **监听地址**：`http://127.0.0.1:18080`（仅本机监听，FastAPI `title="LK Agent Runtime"`，`version="0.1.0"`）。
 - **请求体上限**：`BodyLimitMiddleware` 限制单次 HTTP 请求体不超过 `262144` 字节（256 KiB），超限返回 `413` + `{"code": "REQUEST_TOO_LARGE"}`。
 - **鉴权**：除健康检查外，所有 `/api/v1/**` 端点读取 `Authorization` 请求头并解析为 `Principal`：
-  - `HARNESS_AUTH_MODE=development`：映射 `HARNESS_DEV_IDENTITY_FILE` 中的本地 Token 与身份。
-  - `HARNESS_AUTH_MODE=jwt`：HS256 JWT 验签（`HARNESS_JWT_SECRET`，可选校验 `iss`/`aud`）。
+  - `AGENT_RUNTIME_AUTH_MODE=development`：映射 `AGENT_RUNTIME_DEV_IDENTITY_FILE` 中的本地 Token 与身份。
+  - `AGENT_RUNTIME_AUTH_MODE=jwt`：HS256 JWT 验签（`AGENT_RUNTIME_JWT_SECRET`，可选校验 `iss`/`aud`）。
 - **路径参数格式**：
   - `ResourceId`：匹配 `^[\w.@:/-]+$`，长度 `1..128`（`Identifier`）。
   - `ArtifactId`（保留/删除端点）：匹配 `^artifact-[a-f0-9]{32}$`。
@@ -32,7 +32,7 @@
 | 方法 | 路径 | 成功状态 | 请求体 / 说明 |
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/agents/{agent_id}/releases` | `201` | 请求体 `ReleaseManifest`（`agent_id` 须与 `body.spec.agent_id` 一致，否则 `422 AGENT_ID_MISMATCH`）；返回 `{"release_id", "manifest_hash"}` |
-| `POST` | `/api/v1/agents/{agent_id}/activations` | `200` | 请求体 `ActivationRequest`；激活指定发布版本（需配置 `HARNESS_ACTIVATION_DIRECTORY`） |
+| `POST` | `/api/v1/agents/{agent_id}/activations` | `200` | 请求体 `ActivationRequest`；激活指定发布版本（需配置 `AGENT_RUNTIME_ACTIVATION_DIRECTORY`） |
 
 ### 会话与运行
 

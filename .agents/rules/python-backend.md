@@ -20,7 +20,7 @@
 ## 安全与凭据
 
 - 密钥、Token 与数据库 DSN 必须使用 `pydantic.SecretStr` 承载，禁止输出到日志、异常响应、Run Manifest 或版本控制文件。
-- 业务配置与插件通过 `.env`（参见 `.env.example`，如 `HARNESS_AGENT_PROFILE` / `HARNESS_AGENT_PROFILES`、`HARNESS_PLUGIN_MODULES`）和 `config/agents/{profile}.json` 显式选择；`HARNESS_DATABASE_DSN` 不得静默回退到测试库。
+- 业务配置与插件通过 `.env`（参见 `.env.example`，如 `AGENT_RUNTIME_AGENT_PROFILE` / `AGENT_RUNTIME_AGENT_PROFILES`、`AGENT_RUNTIME_PLUGIN_MODULES`）和 `config/agents/{profile}.json` 显式选择；`AGENT_RUNTIME_DATABASE_DSN` 不得静默回退到测试库。
 - 禁止在未实测验证时自填模型或检索能力证据文件。
 
 ## 验证

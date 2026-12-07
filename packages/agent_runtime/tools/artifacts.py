@@ -26,7 +26,7 @@ def registered_artifact_reader(reader: ArtifactReader) -> RegisteredRead:
         if current != page:
             raise RuntimeFault("ARTIFACT_PAGE_CHANGED", 409)
 
-    spec = ToolSpec(name="read_artifact", version="1", handler_ref="harness.artifact.read@1", effect=Effect.READ,
+    spec = ToolSpec(name="read_artifact", version="1", handler_ref="runtime.artifact.read@1", effect=Effect.READ,
                     input_schema=ArtifactRead.model_json_schema(), output_schema=ArtifactPage.model_json_schema(),
                     authorization_policy_ref="artifact-session-source@1", timeout_ms=10000,
                     cost=CostSpec(billable=False, upper_bound=Decimal("0")))

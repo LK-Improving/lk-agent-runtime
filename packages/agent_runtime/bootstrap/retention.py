@@ -43,12 +43,12 @@ async def execute(root: Path, args: argparse.Namespace) -> dict[str, object]:
         raise RuntimeFault("RETENTION_AUTH_NOT_INSTALLED", 503)
     auth = LiveDevelopmentAuthenticator(settings.identity_file, settings.environment)
     values = model_values(root)
-    token = values.get("HARNESS_OPERATOR_TOKEN") or getpass.getpass("本地保留管理Token（不回显）：")
+    token = values.get("AGENT_RUNTIME_OPERATOR_TOKEN") or getpass.getpass("本地保留管理Token（不回显）：")
     actor = auth.authenticate("Bearer " + token)
     store = PostgresExecutionStore(settings.database_dsn.get_secret_value(), settings.admission)
     store.identity_source = auth
     async with store._transaction() as conn:
-        versions = await (await conn.execute("SELECT version FROM harness.schema_versions ORDER BY version")).fetchall()
+        versions = await (await conn.execute("SELECT version FROM runtime.schema_versions ORDER BY version")).fetchall()
         if [row["version"] for row in versions] != [1]:
             raise RuntimeFault("RETENTION_EXPLICIT_MIGRATION_REQUIRED", 503)
     manager = PostgresRetention(store, ConfiguredCopies(settings.database_dsn.get_secret_value(), root))

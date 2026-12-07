@@ -54,10 +54,10 @@ class LangfuseObservationSink:
         span_id = sha256(f"{event.trace_id}/{event.seq}".encode()).hexdigest()[:16]
         span = {"traceId": event.trace_id, "spanId": span_id, "name": event.event_type, "kind": 1,
                 "startTimeUnixNano": str(nanos), "endTimeUnixNano": str(nanos),
-                "attributes": [{"key": "harness.event.seq", "value": {"intValue": str(event.seq)}}]}
+                "attributes": [{"key": "runtime.event.seq", "value": {"intValue": str(event.seq)}}]}
         return {"resourceSpans": [{
-            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "agent-harness"}}]},
-            "scopeSpans": [{"scope": {"name": "harness.persisted-events"}, "spans": [span]}],
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "agent-runtime"}}]},
+            "scopeSpans": [{"scope": {"name": "runtime.persisted-events"}, "spans": [span]}],
         }]}
 
     async def aclose(self) -> None:

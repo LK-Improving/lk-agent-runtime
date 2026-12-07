@@ -46,7 +46,7 @@ class JwtAuthenticator:
         leeway_seconds: int = 30,
     ) -> None:
         if len(secret) < 32:
-            raise ValueError("HARNESS_JWT_SECRET 至少需要 32 个字符")
+            raise ValueError("AGENT_RUNTIME_JWT_SECRET 至少需要 32 个字符")
         self._secret = secret.encode("utf-8")
         self._issuer = issuer
         self._audience = audience

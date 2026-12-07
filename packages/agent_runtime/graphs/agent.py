@@ -31,9 +31,9 @@ from agent_runtime.tools.reads import ReadCoordinator, RegisteredRead
 from agent_runtime.tools.writes import RegisteredWrite, WriteCoordinator
 
 
-class HarnessState(AgentState):
-    harness_run_id: str
-    harness_manifest_hash: str
+class RuntimeGraphState(AgentState):
+    runtime_run_id: str
+    runtime_manifest_hash: str
 
 
 class GovernanceBlocked(RuntimeFault, GraphBubbleUp):
@@ -266,7 +266,7 @@ class AgentEngine:
             tools=tools,
             system_prompt=self.prompts[run.manifest.spec.release_id],
             middleware=[dispatch],
-            state_schema=HarnessState,
+            state_schema=RuntimeGraphState,
             checkpointer=self.checkpointer,
         )
 
@@ -291,8 +291,8 @@ class AgentEngine:
         state = await graph.aget_state(config)
         if state.values:
             if (
-                state.values.get("harness_manifest_hash") != run.manifest.content_hash()
-                or state.values.get("harness_run_id") != run.run_id
+                state.values.get("runtime_manifest_hash") != run.manifest.content_hash()
+                or state.values.get("runtime_run_id") != run.run_id
             ):
                 raise RuntimeFault("CHECKPOINT_BINDING_MISMATCH")
         value: Any
@@ -330,8 +330,8 @@ class AgentEngine:
         else:
             value = {
                 "messages": prepared_context if self.prepare_context is not None else initial_context(run.history, run.request.message),
-                "harness_run_id": run.run_id,
-                "harness_manifest_hash": run.manifest.content_hash(),
+                "runtime_run_id": run.run_id,
+                "runtime_manifest_hash": run.manifest.content_hash(),
             }
         result = await graph.ainvoke(value, config, durability="sync")
         if result.get("__interrupt__"):
@@ -345,9 +345,9 @@ class AgentEngine:
             raise RuntimeFault("FINAL_ANSWER_INVALID", 422)
         envelope = FinalEnvelope.model_validate_json(final.content)
         candidate = AnswerCandidate(
-            draft_id=final.additional_kwargs["harness_draft_id"],
-            model_call_id=final.additional_kwargs["harness_call_id"],
-            model_attempt_id=final.additional_kwargs["harness_attempt_id"],
+            draft_id=final.additional_kwargs["runtime_draft_id"],
+            model_call_id=final.additional_kwargs["runtime_call_id"],
+            model_attempt_id=final.additional_kwargs["runtime_attempt_id"],
             answer=envelope.answer,
             answer_kind=envelope.answer_kind,
             task_outcome=envelope.task_outcome,
@@ -392,7 +392,7 @@ class AgentEngine:
         ]
         if (
             len(items) != 1
-            or state.values.get("harness_manifest_hash") != run.manifest.content_hash()
+            or state.values.get("runtime_manifest_hash") != run.manifest.content_hash()
         ):
             raise RuntimeFault("CHECKPOINT_SUSPENSION_UNVERIFIED")
         return SuspensionProof(

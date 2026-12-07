@@ -33,7 +33,7 @@ def observes_event(conn: Connection, event_type: str) -> bool:
 def remember_observation(conn: Connection, event: RuntimeEvent) -> None:
     batch = _observations.get()
     if batch is not None and observes_event(conn, event.type):
-        trace_id = sha256(("agent-harness/run/" + event.run_id).encode()).hexdigest()[:32]
+        trace_id = sha256(("agent-runtime/run/" + event.run_id).encode()).hexdigest()[:32]
         batch[1].append(Observation(trace_id, event.type, event.seq, event.timestamp))
 
 

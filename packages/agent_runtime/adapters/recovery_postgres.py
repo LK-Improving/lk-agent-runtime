@@ -15,7 +15,7 @@ class PostgresRecoveryStore(PostgresExecutionStore):
         """只读运维检查；不要求运行已终止，不改变租约、状态或计数。"""
         self._operator(actor)
         async with self._transaction() as conn:
-            row = await self._one(conn, "SELECT * FROM harness.runs WHERE run_id=%s", (run_id,))
+            row = await self._one(conn, "SELECT * FROM runtime.runs WHERE run_id=%s", (run_id,))
             principal = Principal.model_validate(row["principal"])
             if (principal.tenant_id, principal.application_id) != (
                 actor.tenant_id,
@@ -24,7 +24,7 @@ class PostgresRecoveryStore(PostgresExecutionStore):
                 raise RuntimeFault("NOT_FOUND", 404)
             session = await self._one(
                 conn,
-                "SELECT release_id FROM harness.sessions WHERE session_id=%s",
+                "SELECT release_id FROM runtime.sessions WHERE session_id=%s",
                 (row["session_id"],),
             )
             release = await self._release(conn, principal, session["release_id"])
@@ -35,7 +35,7 @@ class PostgresRecoveryStore(PostgresExecutionStore):
 
     def _operator(self, actor: Principal) -> None:
         self._role(actor, "recovery_operator")
-        if "harness:recovery:local" not in actor.resource_scopes:
+        if "runtime:recovery:local" not in actor.resource_scopes:
             raise RuntimeFault("RECOVERY_SCOPE_REQUIRED", 403)
 
     async def close_reconciliation(self, actor: Principal, operation_id: str) -> None:
@@ -62,14 +62,14 @@ class PostgresRecoveryStore(PostgresExecutionStore):
             }
             await conn.execute(
                 (
-                    "UPDATE harness.reconciliation_records SET result=%s WHERE "
+                    "UPDATE runtime.reconciliation_records SET result=%s WHERE "
                     "token=%s AND result IS NULL"
                 ),
                 (Jsonb(result), token),
             )
             await conn.execute(
                 (
-                    "UPDATE harness.operations SET reconcile_token=NULL WHERE "
+                    "UPDATE runtime.operations SET reconcile_token=NULL WHERE "
                     "operation_id=%s AND reconcile_token=%s"
                 ),
                 (operation_id, token),
@@ -81,7 +81,7 @@ class PostgresRecoveryStore(PostgresExecutionStore):
         async with self._transaction() as conn:
             row = await self._one(
                 conn,
-                "SELECT process FROM harness.worker_registration WHERE singleton AND identity=%s",
+                "SELECT process FROM runtime.worker_registration WHERE singleton AND identity=%s",
                 (identity,),
             )
             if not row["process"]:
@@ -97,7 +97,7 @@ class PostgresRecoveryStore(PostgresExecutionStore):
             await conn.execute(
                 (
                     "INSERT INTO "
-                    "harness.terminated_workers(identity,process,proof,actor) "
+                    "runtime.terminated_workers(identity,process,proof,actor) "
                     "VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING"
                 ),
                 (
@@ -110,7 +110,7 @@ class PostgresRecoveryStore(PostgresExecutionStore):
             refs = await (
                 await conn.execute(
                     (
-                        "SELECT run_id FROM harness.runs WHERE owner_id=%s AND status IN "
+                        "SELECT run_id FROM runtime.runs WHERE owner_id=%s AND status IN "
                         "('running','queued','waiting_approval','reconciling') ORDER BY "
                         "session_id,run_id"
                     ),
@@ -121,43 +121,43 @@ class PostgresRecoveryStore(PostgresExecutionStore):
                 _, run = await self._lock_owned_run(conn, identity, ref["run_id"])
                 await conn.execute(
                     (
-                        "UPDATE harness.tool_attempts SET "
+                        "UPDATE runtime.tool_attempts SET "
                         "state='unknown',requires_reconciliation=true WHERE operation_id "
-                        "IN (SELECT operation_id FROM harness.operations WHERE run_id=%s) "
+                        "IN (SELECT operation_id FROM runtime.operations WHERE run_id=%s) "
                         "AND state='dispatched'"
                     ),
                     (run["run_id"],),
                 )
                 await conn.execute(
                     (
-                        "UPDATE harness.operations SET state='unknown' WHERE run_id=%s "
+                        "UPDATE runtime.operations SET state='unknown' WHERE run_id=%s "
                         "AND state='dispatched'"
                     ),
                     (run["run_id"],),
                 )
                 await conn.execute(
                     (
-                        "UPDATE harness.model_calls SET state='unknown' WHERE run_id=%s "
+                        "UPDATE runtime.model_calls SET state='unknown' WHERE run_id=%s "
                         "AND state='dispatched'"
                     ),
                     (run["run_id"],),
                 )
                 await conn.execute(
                     (
-                        "UPDATE harness.read_operations SET state='unknown' WHERE "
+                        "UPDATE runtime.read_operations SET state='unknown' WHERE "
                         "run_id=%s AND state='dispatched'"
                     ),
                     (run["run_id"],),
                 )
                 unresolved = await (
                     await conn.execute(
-                        "SELECT 1 FROM harness.operations WHERE run_id=%s AND state='unknown'",
+                        "SELECT 1 FROM runtime.operations WHERE run_id=%s AND state='unknown'",
                         (run["run_id"],),
                     )
                 ).fetchone()
                 await conn.execute(
                     (
-                        "UPDATE harness.runs SET recovery_required=true,status=CASE WHEN "
+                        "UPDATE runtime.runs SET recovery_required=true,status=CASE WHEN "
                         "%s THEN 'reconciling' ELSE status "
                         "END,execution_used_ms=execution_used_ms+CASE WHEN "
                         "execution_started_at IS NULL THEN 0 ELSE "
@@ -173,16 +173,16 @@ class PostgresRecoveryStore(PostgresExecutionStore):
                 )
             await self._audit(conn, actor, "worker.termination_verified", identity)
             await conn.execute(
-                "DELETE FROM harness.worker_registration WHERE singleton AND identity=%s",
+                "DELETE FROM runtime.worker_registration WHERE singleton AND identity=%s",
                 (identity,),
             )
 
     async def recovery_run(self, actor: Principal, run_id: str) -> tuple[ClaimedRun, int, str]:
         self._operator(actor)
         async with self._transaction() as conn:
-            row = await self._one(conn, "SELECT * FROM harness.runs WHERE run_id=%s", (run_id,))
+            row = await self._one(conn, "SELECT * FROM runtime.runs WHERE run_id=%s", (run_id,))
             session = await self._one(
-                conn, "SELECT * FROM harness.sessions WHERE session_id=%s", (row["session_id"],)
+                conn, "SELECT * FROM runtime.sessions WHERE session_id=%s", (row["session_id"],)
             )
             principal = Principal.model_validate(row["principal"])
             if (
@@ -192,13 +192,13 @@ class PostgresRecoveryStore(PostgresExecutionStore):
                 raise RuntimeFault("NOT_FOUND", 404)
             await self._one(
                 conn,
-                "SELECT identity FROM harness.terminated_workers WHERE identity=%s",
+                "SELECT identity FROM runtime.terminated_workers WHERE identity=%s",
                 (row["owner_id"],),
             )
             release = await self._release(conn, principal, session["release_id"])
             turns = await (
                 await conn.execute(
-                    "SELECT messages FROM harness.turns WHERE session_id=%s ORDER BY revision",
+                    "SELECT messages FROM runtime.turns WHERE session_id=%s ORDER BY revision",
                     (row["session_id"],),
                 )
             ).fetchall()
@@ -235,18 +235,18 @@ class PostgresRecoveryStore(PostgresExecutionStore):
             raise RuntimeFault("NOT_FOUND", 404)
         async with self._transaction() as conn:
             await conn.execute(
-                "SELECT tenant_id FROM harness.tenant_admission WHERE tenant_id=%s FOR UPDATE",
+                "SELECT tenant_id FROM runtime.tenant_admission WHERE tenant_id=%s FOR UPDATE",
                 (run.principal.tenant_id,),
             )
             registration = await (
                 await conn.execute(
-                    "SELECT * FROM harness.worker_registration WHERE singleton FOR UPDATE"
+                    "SELECT * FROM runtime.worker_registration WHERE singleton FOR UPDATE"
                 )
             ).fetchone()
             if registration and registration["active_run_id"]:
                 raise RuntimeFault("WORKER_MUST_BE_IDLE_FOR_RECOVERY")
             row = await self._one(
-                conn, "SELECT owner_id FROM harness.runs WHERE run_id=%s", (run.run_id,)
+                conn, "SELECT owner_id FROM runtime.runs WHERE run_id=%s", (run.run_id,)
             )
             session, row = await self._lock_owned_run(conn, row["owner_id"], run.run_id)
             if (
@@ -258,7 +258,7 @@ class PostgresRecoveryStore(PostgresExecutionStore):
                 raise RuntimeFault("RECOVERY_BINDING_MISMATCH")
             await self._one(
                 conn,
-                "SELECT identity FROM harness.terminated_workers WHERE identity=%s",
+                "SELECT identity FROM runtime.terminated_workers WHERE identity=%s",
                 (row["owner_id"],),
             )
             if row["revision"] != expected_revision:
@@ -276,7 +276,7 @@ class PostgresRecoveryStore(PostgresExecutionStore):
                 )
                 await self._audit(conn, actor, "run.recovery_aborted", run.run_id)
                 updated = await self._one(
-                    conn, "SELECT status FROM harness.runs WHERE run_id=%s", (run.run_id,)
+                    conn, "SELECT status FROM runtime.runs WHERE run_id=%s", (run.run_id,)
                 )
                 return str(updated["status"])
             if (
@@ -288,7 +288,7 @@ class PostgresRecoveryStore(PostgresExecutionStore):
             unknown = await (
                 await conn.execute(
                     (
-                        "SELECT 1 FROM harness.operations WHERE run_id=%s AND state IN "
+                        "SELECT 1 FROM runtime.operations WHERE run_id=%s AND state IN "
                         "('dispatched','unknown')"
                     ),
                     (run.run_id,),
@@ -299,9 +299,9 @@ class PostgresRecoveryStore(PostgresExecutionStore):
             ambiguous = await (
                 await conn.execute(
                     (
-                        "SELECT 1 FROM harness.model_calls WHERE run_id=%s AND "
+                        "SELECT 1 FROM runtime.model_calls WHERE run_id=%s AND "
                         "state<>'succeeded' UNION ALL SELECT 1 FROM "
-                        "harness.read_operations WHERE run_id=%s AND state<>'succeeded' "
+                        "runtime.read_operations WHERE run_id=%s AND state<>'succeeded' "
                         "LIMIT 1"
                     ),
                     (run.run_id, run.run_id),
@@ -315,9 +315,9 @@ class PostgresRecoveryStore(PostgresExecutionStore):
                 attempts = await self._one(
                     conn,
                     (
-                        "SELECT (SELECT count(*) FROM harness.model_calls WHERE "
-                        "run_id=%s)+(SELECT count(*) FROM harness.operations WHERE "
-                        "run_id=%s)+(SELECT count(*) FROM harness.read_operations WHERE "
+                        "SELECT (SELECT count(*) FROM runtime.model_calls WHERE "
+                        "run_id=%s)+(SELECT count(*) FROM runtime.operations WHERE "
+                        "run_id=%s)+(SELECT count(*) FROM runtime.read_operations WHERE "
                         "run_id=%s) AS count"
                     ),
                     (run.run_id, run.run_id, run.run_id),
@@ -329,8 +329,8 @@ class PostgresRecoveryStore(PostgresExecutionStore):
             counts = await self._one(
                 conn,
                 (
-                    "SELECT count(*) AS count FROM harness.runs r JOIN "
-                    "harness.sessions s USING(session_id) WHERE s.tenant_id=%s AND "
+                    "SELECT count(*) AS count FROM runtime.runs r JOIN "
+                    "runtime.sessions s USING(session_id) WHERE s.tenant_id=%s AND "
                     "r.status='queued'"
                 ),
                 (run.principal.tenant_id,),
@@ -339,7 +339,7 @@ class PostgresRecoveryStore(PostgresExecutionStore):
                 raise RuntimeFault("TENANT_QUEUE_FULL", 429)
             await conn.execute(
                 (
-                    "UPDATE harness.runs SET "
+                    "UPDATE runtime.runs SET "
                     "recovery_required=false,suspension=%s,status='queued',revision=re"
                     "vision+1,queue_deadline=least(expires_at,clock_timestamp()+%s * "
                     "interval '1 second') WHERE run_id=%s"

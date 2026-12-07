@@ -13,7 +13,7 @@ class PostgresEvidenceQueries:
     async def read_receipts(conn: Connection, run_id: str) -> tuple[ToolReceipt, ...]:
         rows = await (
             await conn.execute(
-                "SELECT receipt FROM harness.read_operations WHERE run_id=%s AND state='succeeded'",
+                "SELECT receipt FROM runtime.read_operations WHERE run_id=%s AND state='succeeded'",
                 (run_id,),
             )
         ).fetchall()
@@ -24,7 +24,7 @@ class PostgresEvidenceQueries:
         rows = await (
             await conn.execute(
                 (
-                    "SELECT receipt FROM harness.operations WHERE run_id=%s AND "
+                    "SELECT receipt FROM runtime.operations WHERE run_id=%s AND "
                     "state='succeeded' AND output_error IS NULL ORDER BY operation_id"
                 ),
                 (run_id,),
@@ -37,7 +37,7 @@ class PostgresEvidenceQueries:
     @staticmethod
     async def candidate(conn: Connection, run_id: str) -> AnswerCandidate | None:
         draft = await (
-            await conn.execute("SELECT * FROM harness.answer_drafts WHERE run_id=%s", (run_id,))
+            await conn.execute("SELECT * FROM runtime.answer_drafts WHERE run_id=%s", (run_id,))
         ).fetchone()
         if draft is None:
             return None
@@ -54,7 +54,7 @@ class PostgresEvidenceQueries:
             await conn.execute(
                 (
                     "SELECT attempt_id,ordinal,requires_reconciliation FROM "
-                    "harness.tool_attempts WHERE operation_id=%s ORDER BY ordinal"
+                    "runtime.tool_attempts WHERE operation_id=%s ORDER BY ordinal"
                 ),
                 (op["operation_id"],),
             )

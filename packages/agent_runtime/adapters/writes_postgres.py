@@ -43,24 +43,24 @@ class PostgresWriteStore(PostgresRuntimeStore):
 
     async def _op_lock(self, conn: Connection, operation_id: str) -> tuple[Row, Row, Row]:
         ref = await self._one(
-            conn, "SELECT run_id FROM harness.operations WHERE operation_id=%s", (operation_id,)
+            conn, "SELECT run_id FROM runtime.operations WHERE operation_id=%s", (operation_id,)
         )
         run_ref = await self._one(
-            conn, "SELECT session_id FROM harness.runs WHERE run_id=%s", (ref["run_id"],)
+            conn, "SELECT session_id FROM runtime.runs WHERE run_id=%s", (ref["run_id"],)
         )
         session = await self._one(
             conn,
-            "SELECT * FROM harness.sessions WHERE session_id=%s FOR UPDATE",
+            "SELECT * FROM runtime.sessions WHERE session_id=%s FOR UPDATE",
             (run_ref["session_id"],),
         )
         run = await self._one(
             conn,
-            "SELECT *,clock_timestamp() AS now FROM harness.runs WHERE run_id=%s FOR UPDATE",
+            "SELECT *,clock_timestamp() AS now FROM runtime.runs WHERE run_id=%s FOR UPDATE",
             (ref["run_id"],),
         )
         operation = await self._one(
             conn,
-            "SELECT * FROM harness.operations WHERE operation_id=%s FOR UPDATE",
+            "SELECT * FROM runtime.operations WHERE operation_id=%s FOR UPDATE",
             (operation_id,),
         )
         return session, run, operation
@@ -119,7 +119,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 raise RuntimeFault("WRITE_CAPABILITY_NOT_ENABLED", 422)
             old = await (
                 await conn.execute(
-                    "SELECT * FROM harness.operations WHERE run_id=%s AND logical_call_id=%s",
+                    "SELECT * FROM runtime.operations WHERE run_id=%s AND logical_call_id=%s",
                     (run["run_id"], proposal.logical_call_id),
                 )
             ).fetchone()
@@ -135,7 +135,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             count = await self._one(
                 conn,
                 (
-                    "SELECT count(*) AS count FROM harness.operations WHERE run_id=%s "
+                    "SELECT count(*) AS count FROM runtime.operations WHERE run_id=%s "
                     "AND tool->>'name'=%s"
                 ),
                 (run["run_id"], tool.name),
@@ -161,7 +161,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             row = await self._one(
                 conn,
                 """INSERT INTO
-                harness.operations(operation_id,run_id,logical_call_id,principal,tool,tool_hash,
+                runtime.operations(operation_id,run_id,logical_call_id,principal,tool,tool_hash,
                    arguments,args_hash,action_key,plan_hash,binding_hash,approval_id,state)
                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'prepared') RETURNING *""",
                 (
@@ -182,7 +182,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             await conn.execute(
                 (
                     "INSERT INTO "
-                    "harness.approvals(approval_id,operation_id,binding_hash,expires_a"
+                    "runtime.approvals(approval_id,operation_id,binding_hash,expires_a"
                     "t) VALUES(%s,%s,%s,%s)"
                 ),
                 (approval_id, operation_id, digest, expires),
@@ -211,7 +211,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 raise RuntimeFault("WRITE_NOT_DISPATCHABLE")
             approval = await self._one(
                 conn,
-                "SELECT * FROM harness.approvals WHERE approval_id=%s FOR UPDATE",
+                "SELECT * FROM runtime.approvals WHERE approval_id=%s FOR UPDATE",
                 (op["approval_id"],),
             )
             if (
@@ -241,7 +241,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             other = await (
                 await conn.execute(
                     (
-                        "SELECT 1 FROM harness.operations WHERE run_id=%s AND "
+                        "SELECT 1 FROM runtime.operations WHERE run_id=%s AND "
                         "operation_id<>%s AND state IN ('dispatched','unknown')"
                     ),
                     (run["run_id"], operation_id),
@@ -251,7 +251,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 raise RuntimeFault("WRITE_RECONCILIATION_REQUIRED")
             await conn.execute(
                 (
-                    "INSERT INTO harness.business_action_guards VALUES(%s,%s,%s,%s) "
+                    "INSERT INTO runtime.business_action_guards VALUES(%s,%s,%s,%s) "
                     "ON CONFLICT DO NOTHING"
                 ),
                 (actor.tenant_id, actor.application_id, op["action_key"], operation_id),
@@ -259,7 +259,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             guard = await self._one(
                 conn,
                 (
-                    "SELECT operation_id FROM harness.business_action_guards WHERE "
+                    "SELECT operation_id FROM runtime.business_action_guards WHERE "
                     "tenant_id=%s AND application_id=%s AND action_key=%s"
                 ),
                 (actor.tenant_id, actor.application_id, op["action_key"]),
@@ -270,7 +270,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             await conn.execute(
                 (
                     "INSERT INTO "
-                    "harness.tool_attempts(attempt_id,operation_id,ordinal,state) "
+                    "runtime.tool_attempts(attempt_id,operation_id,ordinal,state) "
                     "VALUES(%s,%s,%s,'dispatched')"
                 ),
                 (attempt_id, operation_id, op["attempts"] + 1),
@@ -278,7 +278,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             updated = await self._one(
                 conn,
                 (
-                    "UPDATE harness.operations SET "
+                    "UPDATE runtime.operations SET "
                     "state='dispatched',attempts=attempts+1,first_dispatch_at=coalesce"
                     "(first_dispatch_at,clock_timestamp()) WHERE operation_id=%s "
                     "RETURNING *"
@@ -286,7 +286,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 (operation_id,),
             )
             await conn.execute(
-                "UPDATE harness.runs SET tool_dispatches=tool_dispatches+1 WHERE run_id=%s",
+                "UPDATE runtime.runs SET tool_dispatches=tool_dispatches+1 WHERE run_id=%s",
                 (run["run_id"],),
             )
             await self._audit(conn, actor, "write.dispatched", attempt_id)
@@ -306,7 +306,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             attempt = await self._one(
                 conn,
                 (
-                    "SELECT * FROM harness.tool_attempts WHERE attempt_id=%s AND "
+                    "SELECT * FROM runtime.tool_attempts WHERE attempt_id=%s AND "
                     "operation_id=%s FOR UPDATE"
                 ),
                 (permit.attempt_id, op["operation_id"]),
@@ -329,7 +329,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 raise RuntimeFault("STALE_TOOL_ATTEMPT")
             await conn.execute(
                 (
-                    "UPDATE harness.tool_attempts SET "
+                    "UPDATE runtime.tool_attempts SET "
                     "state='succeeded',finished_at=clock_timestamp() WHERE "
                     "attempt_id=%s"
                 ),
@@ -337,7 +337,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             )
             await conn.execute(
                 (
-                    "UPDATE harness.operations SET "
+                    "UPDATE runtime.operations SET "
                     "state='succeeded',receipt=%s,output_error=%s WHERE "
                     "operation_id=%s"
                 ),
@@ -363,18 +363,18 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 return
             attempt = await self._one(
                 conn,
-                "SELECT * FROM harness.tool_attempts WHERE attempt_id=%s FOR UPDATE",
+                "SELECT * FROM runtime.tool_attempts WHERE attempt_id=%s FOR UPDATE",
                 (permit.attempt_id,),
             )
             if attempt["ordinal"] != op["attempts"]:
                 raise RuntimeFault("STALE_TOOL_ATTEMPT")
             await conn.execute(
-                "UPDATE harness.operations SET state='unknown' WHERE operation_id=%s",
+                "UPDATE runtime.operations SET state='unknown' WHERE operation_id=%s",
                 (op["operation_id"],),
             )
             await conn.execute(
                 (
-                    "UPDATE harness.tool_attempts SET "
+                    "UPDATE runtime.tool_attempts SET "
                     "state='unknown',requires_reconciliation=true WHERE attempt_id=%s "
                     "AND state='dispatched'"
                 ),
@@ -395,7 +395,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             await self._lock_tenant(conn, actor)
             ref = await self._one(
                 conn,
-                "SELECT operation_id FROM harness.approvals WHERE approval_id=%s",
+                "SELECT operation_id FROM runtime.approvals WHERE approval_id=%s",
                 (approval_id,),
             )
             _, run, op = await self._op_lock(conn, ref["operation_id"])
@@ -404,7 +404,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 raise RuntimeFault("SELF_APPROVAL_FORBIDDEN", 403)
             approval = await self._one(
                 conn,
-                "SELECT * FROM harness.approvals WHERE approval_id=%s FOR UPDATE",
+                "SELECT * FROM runtime.approvals WHERE approval_id=%s FOR UPDATE",
                 (approval_id,),
             )
             digest = canonical_hash(
@@ -438,7 +438,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             await self._rate_admit(conn, actor)
             await conn.execute(
                 (
-                    "UPDATE harness.approvals SET "
+                    "UPDATE runtime.approvals SET "
                     "state=%s,revision=revision+1,decided_by=%s,decision_request_id=%s"
                     ",decision_hash=%s WHERE approval_id=%s"
                 ),
@@ -447,7 +447,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             if state == "rejected":
                 await conn.execute(
                     (
-                        "UPDATE harness.operations SET state='rejected' WHERE "
+                        "UPDATE runtime.operations SET state='rejected' WHERE "
                         "operation_id=%s AND state='prepared'"
                     ),
                     (op["operation_id"],),
@@ -475,7 +475,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
         else:
             await conn.execute(
                 (
-                    "UPDATE harness.runs SET "
+                    "UPDATE runtime.runs SET "
                     "status='queued',revision=revision+1,queue_deadline=least(expires_"
                     "at,clock_timestamp()+%s * interval '1 second') WHERE run_id=%s"
                 ),
@@ -494,9 +494,9 @@ class PostgresWriteStore(PostgresRuntimeStore):
         async with self._transaction() as conn:
             rows = await (
                 await conn.execute(
-                    """SELECT a.*,o.tool,o.arguments,o.principal FROM harness.approvals a
-                   JOIN harness.operations o USING(operation_id)
-                   JOIN harness.runs r ON r.run_id=o.run_id
+                    """SELECT a.*,o.tool,o.arguments,o.principal FROM runtime.approvals a
+                   JOIN runtime.operations o USING(operation_id)
+                   JOIN runtime.runs r ON r.run_id=o.run_id
                    WHERE o.principal->>'tenant_id'=%s AND o.principal->>'application_id'=%s
                    AND o.principal->'resource_scopes' <@ %s AND a.approval_id>%s
                    AND a.state='pending' AND a.expires_at>clock_timestamp()
@@ -552,7 +552,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             )
             await conn.execute(
                 (
-                    "UPDATE harness.runs SET "
+                    "UPDATE runtime.runs SET "
                     "status=%s,suspension=%s,execution_used_ms=execution_used_ms+great"
                     "est(0,extract(epoch FROM "
                     "clock_timestamp()-execution_started_at)*1000)::bigint,execution_s"
@@ -577,7 +577,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             old = await (
                 await conn.execute(
                     (
-                        "SELECT * FROM harness.reconciliation_records WHERE run_id=%s AND "
+                        "SELECT * FROM runtime.reconciliation_records WHERE run_id=%s AND "
                         "request_id=%s"
                     ),
                     (run_id, request.request_id),
@@ -598,7 +598,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 raise RuntimeFault("OPERATION_NOT_RECONCILABLE")
             active = await (
                 await conn.execute(
-                    "SELECT 1 FROM harness.worker_registration WHERE active_run_id=%s", (run_id,)
+                    "SELECT 1 FROM runtime.worker_registration WHERE active_run_id=%s", (run_id,)
                 )
             ).fetchone()
             if active:
@@ -613,14 +613,14 @@ class PostgresWriteStore(PostgresRuntimeStore):
             await conn.execute(
                 (
                     "INSERT INTO "
-                    "harness.reconciliation_records(token,operation_id,run_id,request_"
+                    "runtime.reconciliation_records(token,operation_id,run_id,request_"
                     "id,actor) VALUES(%s,%s,%s,%s,%s)"
                 ),
                 (token, op["operation_id"], run_id, request.request_id, actor.subject_id),
             )
             await conn.execute(
                 (
-                    "UPDATE harness.operations SET "
+                    "UPDATE runtime.operations SET "
                     "reconcile_token=%s,reconcile_count=reconcile_count+1 WHERE "
                     "operation_id=%s"
                 ),
@@ -655,7 +655,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             attempt = await self._one(
                 conn,
                 (
-                    "SELECT * FROM harness.tool_attempts WHERE operation_id=%s ORDER "
+                    "SELECT * FROM runtime.tool_attempts WHERE operation_id=%s ORDER "
                     "BY ordinal DESC LIMIT 1 FOR UPDATE"
                 ),
                 (op["operation_id"],),
@@ -673,7 +673,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 )
             await conn.execute(
                 (
-                    "UPDATE harness.operations SET "
+                    "UPDATE runtime.operations SET "
                     "state=%s,receipt=%s,output_error=%s,reconcile_token=NULL WHERE "
                     "operation_id=%s"
                 ),
@@ -686,13 +686,13 @@ class PostgresWriteStore(PostgresRuntimeStore):
             )
             await conn.execute(
                 (
-                    "UPDATE harness.tool_attempts SET "
+                    "UPDATE runtime.tool_attempts SET "
                     "state=%s,finished_at=clock_timestamp() WHERE attempt_id=%s"
                 ),
                 (state, attempt["attempt_id"]),
             )
             await conn.execute(
-                "UPDATE harness.reconciliation_records SET result=%s WHERE token=%s",
+                "UPDATE runtime.reconciliation_records SET result=%s WHERE token=%s",
                 (Jsonb(result.model_dump(mode="json")), permit.token),
             )
             await self._event(
@@ -705,7 +705,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 unresolved = await (
                     await conn.execute(
                         (
-                            "SELECT 1 FROM harness.operations WHERE run_id=%s AND state IN "
+                            "SELECT 1 FROM runtime.operations WHERE run_id=%s AND state IN "
                             "('unknown','dispatched')"
                         ),
                         (run["run_id"],),
@@ -726,7 +726,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             await self._audit(conn, actor, "reconciliation.finished", permit.token)
             row = await self._one(
                 conn,
-                "SELECT * FROM harness.operations WHERE operation_id=%s",
+                "SELECT * FROM runtime.operations WHERE operation_id=%s",
                 (op["operation_id"],),
             )
             return self._operation(row)
@@ -735,9 +735,9 @@ class PostgresWriteStore(PostgresRuntimeStore):
         async with self._transaction() as conn:
             ref = await (
                 await conn.execute(
-                    """SELECT r.run_id,o.operation_id,o.principal FROM harness.runs r
-                   JOIN harness.operations o ON o.run_id=r.run_id
-                   JOIN harness.approvals a ON a.approval_id=o.approval_id
+                    """SELECT r.run_id,o.operation_id,o.principal FROM runtime.runs r
+                   JOIN runtime.operations o ON o.run_id=r.run_id
+                   JOIN runtime.approvals a ON a.approval_id=o.approval_id
                    WHERE r.status IN ('waiting_approval','reconciling') AND r.suspension IS NOT NULL
                    AND r.suspension->>'operation_id'=o.operation_id AND NOT r.recovery_required
                    AND o.state NOT IN ('unknown','dispatched')
@@ -760,7 +760,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             actor = Principal.model_validate(ref["principal"])
             # 先tenant，再session/run/operation；恢复不消耗新的open配额，也不能超卖queued。
             await conn.execute(
-                "SELECT tenant_id FROM harness.tenant_admission WHERE tenant_id=%s FOR UPDATE",
+                "SELECT tenant_id FROM runtime.tenant_admission WHERE tenant_id=%s FOR UPDATE",
                 (actor.tenant_id,),
             )
             _, run, op = await self._op_lock(conn, ref["operation_id"])
@@ -768,7 +768,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
                 return
             approval = await self._one(
                 conn,
-                "SELECT * FROM harness.approvals WHERE approval_id=%s FOR UPDATE",
+                "SELECT * FROM runtime.approvals WHERE approval_id=%s FOR UPDATE",
                 (op["approval_id"],),
             )
             if run["cancel_requested"] or run["now"] >= run["expires_at"]:
@@ -787,7 +787,7 @@ class PostgresWriteStore(PostgresRuntimeStore):
             unresolved = await (
                 await conn.execute(
                     (
-                        "SELECT 1 FROM harness.operations WHERE run_id=%s AND state IN "
+                        "SELECT 1 FROM runtime.operations WHERE run_id=%s AND state IN "
                         "('dispatched','unknown')"
                     ),
                     (run["run_id"],),
@@ -798,8 +798,8 @@ class PostgresWriteStore(PostgresRuntimeStore):
             counts = await self._one(
                 conn,
                 (
-                    "SELECT count(*) AS count FROM harness.runs r JOIN "
-                    "harness.sessions s USING(session_id) WHERE s.tenant_id=%s AND "
+                    "SELECT count(*) AS count FROM runtime.runs r JOIN "
+                    "runtime.sessions s USING(session_id) WHERE s.tenant_id=%s AND "
                     "r.status='queued'"
                 ),
                 (actor.tenant_id,),

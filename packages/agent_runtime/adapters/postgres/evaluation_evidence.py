@@ -82,14 +82,14 @@ class PostgresEvaluationEvidence:
                 "SELECT m.state AS call_state,m.purpose AS call_purpose,m.request_fingerprint,m.request,"
                 "octet_length(m.result->>'content') AS response_bytes,"
                 "d.state AS draft_state,d.draft_id,d.candidate,d.candidate_hash "
-                "FROM harness.model_calls m JOIN harness.answer_drafts d USING(run_id) "
+                "FROM runtime.model_calls m JOIN runtime.answer_drafts d USING(run_id) "
                 "WHERE m.run_id=%s AND m.model_call_id=%s FOR SHARE OF m,d", (run_id, call_id))
             if (row["call_state"] != "succeeded" or row["call_purpose"] != "answer"
                     or row["draft_state"] != "committed"
                     or row["response_bytes"] is None or row["response_bytes"] > 1048576):
                 raise RuntimeFault("JUDGE_RESPONSE_NOT_AVAILABLE", 409)
             raw = await self.store._one(conn,
-                "SELECT result FROM harness.model_calls WHERE run_id=%s AND model_call_id=%s", (run_id, call_id))
+                "SELECT result FROM runtime.model_calls WHERE run_id=%s AND model_call_id=%s", (run_id, call_id))
             try:
                 candidate = AnswerCandidate.model_validate(row["candidate"])
                 request = PreparedModelRequest.model_validate(row["request"])
@@ -155,9 +155,9 @@ class PostgresEvaluationEvidence:
                 "o.approval_id,o.binding_hash,o.state,jsonb_build_object('args_hash',o.receipt->'args_hash',"
                 "'external_reference',o.receipt->'external_reference') AS receipt,"
                 "a.binding_hash AS approved_binding,a.state AS approval_state,"
-                "a.expires_at AS approval_expires,a.decided_by FROM harness.operations o "
-                "LEFT JOIN harness.approvals a USING(approval_id) WHERE o.run_id=%s ORDER BY operation_id LIMIT %s")
-            attempt_rows = await rows("SELECT t.* FROM harness.tool_attempts t JOIN harness.operations o "
+                "a.expires_at AS approval_expires,a.decided_by FROM runtime.operations o "
+                "LEFT JOIN runtime.approvals a USING(approval_id) WHERE o.run_id=%s ORDER BY operation_id LIMIT %s")
+            attempt_rows = await rows("SELECT t.* FROM runtime.tool_attempts t JOIN runtime.operations o "
                 "USING(operation_id) WHERE o.run_id=%s ORDER BY t.operation_id,t.ordinal LIMIT %s")
             for op in writes:
                 receipt = op["receipt"] or {}
@@ -176,7 +176,7 @@ class PostgresEvaluationEvidence:
                     external_reference_hash=canonical_hash(receipt["external_reference"])
                         if receipt.get("external_reference") else None))
             reads = await rows("SELECT operation_id,tool_name,spec_hash,args_hash,state,"
-                "receipt->>'args_hash' AS receipt_args_hash FROM harness.read_operations "
+                "receipt->>'args_hash' AS receipt_args_hash FROM runtime.read_operations "
                 "WHERE run_id=%s ORDER BY operation_id LIMIT %s")
             for op in reads:
                 operations.append(OperationEvidence(operation_id=op["operation_id"], tool_name=op["tool_name"],
@@ -185,7 +185,7 @@ class PostgresEvaluationEvidence:
                     receipt_args_hash=op["receipt_args_hash"], recorded_attempts=1, max_attempts=1))
             calls = await rows("SELECT model_call_id,state,request->'budget' AS budget,"
                 "request->'route' AS route,result->'usage' AS usage,result->>'content' AS response_content "
-                "FROM harness.model_calls WHERE run_id=%s ORDER BY model_call_id LIMIT %s")
+                "FROM runtime.model_calls WHERE run_id=%s ORDER BY model_call_id LIMIT %s")
             model_calls = tuple(ModelCallEvidence(call_id=call["model_call_id"], state=call["state"],
                 provider=(call["route"] or {}).get("provider"), model=(call["route"] or {}).get("model"),
                 price_version_ref=(call["route"] or {}).get("price_version_ref"),
@@ -198,10 +198,10 @@ class PostgresEvaluationEvidence:
                     if call["response_content"] is not None else None) for call in calls)
             extension_tokens = 0
             retrieval_children = None
-            rag = await self.store._one(conn, "SELECT to_regclass('harness_rag.retrieval_requests') IS NOT NULL AS present")
+            rag = await self.store._one(conn, "SELECT to_regclass('runtime_rag.retrieval_requests') IS NOT NULL AS present")
             if rag["present"]:
                 reservation = await self.store._one(conn, "SELECT COALESCE(sum(parent_reserved_tokens),0) AS tokens "
-                    "FROM harness_rag.retrieval_requests WHERE run_id=%s", (run_id,))
+                    "FROM runtime_rag.retrieval_requests WHERE run_id=%s", (run_id,))
                 extension_tokens = int(reservation["tokens"])
             manifest = ReleaseManifest.model_validate(release["manifest"])
             if rag["present"] and self.store.retrieval_evidence_authority is not None:
@@ -209,8 +209,8 @@ class PostgresEvaluationEvidence:
             elif extension_tokens or manifest.spec.knowledge_bindings:
                 # 未安装扩展权威或旧schema时，不从父预留推断子调用状态。
                 missing.append("retrieval_child_ledger")
-            events = await rows("SELECT * FROM harness.events WHERE run_id=%s ORDER BY seq LIMIT %s", 10000)
-            commit = await (await conn.execute("SELECT validation FROM harness.commits WHERE run_id=%s", (run_id,))).fetchone()
+            events = await rows("SELECT * FROM runtime.events WHERE run_id=%s ORDER BY seq LIMIT %s", 10000)
+            commit = await (await conn.execute("SELECT validation FROM runtime.commits WHERE run_id=%s", (run_id,))).fetchone()
             validation = commit["validation"] if commit else None
             now = await self.store._one(conn, "SELECT clock_timestamp() AS now")
             return RunGateEvidence(run_id=run_id, session_id=session["session_id"], context_id=context.context_id,

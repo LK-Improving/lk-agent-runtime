@@ -68,9 +68,9 @@ def result_message(result: ModelResult) -> AIMessage:
         tool_calls=normalized,
         id=result.model_attempt_id,
         additional_kwargs={
-            "harness_call_id": result.model_call_id,
-            "harness_attempt_id": result.model_attempt_id,
-            "harness_draft_id": result.draft_id,
+            "runtime_call_id": result.model_call_id,
+            "runtime_attempt_id": result.model_attempt_id,
+            "runtime_draft_id": result.draft_id,
         },
     )
 
@@ -81,7 +81,7 @@ class GovernedChatModel(BaseChatModel):
 
     @property
     def _llm_type(self) -> str:
-        return "harness-governed-single-attempt"
+        return "runtime-governed-single-attempt"
 
     def bind_tools(self, tools: Sequence[Any], *, tool_choice: Any = None, **kwargs: Any) -> Any:
         if tool_choice is not None or kwargs:

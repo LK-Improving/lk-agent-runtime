@@ -110,7 +110,7 @@ class IndexJob(Contract):
 
     @property
     def collection_name(self) -> str:
-        return "harness_g_" + self.generation_id
+        return "runtime_g_" + self.generation_id
 
 
 class IndexReadiness(Contract):

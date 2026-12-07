@@ -7,7 +7,7 @@
 `lk-agent-runtime` 是面向业务应用的受控 Agent 工程基座（Python 3.13，采用 `uv` + `hatchling` 构建），将 API 接入与异步图执行解耦为两个独立进程：
 
 - **API 进程（`apps/api`）**：FastAPI + Uvicorn（`127.0.0.1:18080`），通过 `bootstrap/shared.py`（`build_api_assembly`）装配共享存储、鉴权、发布与版本校验，负责限流准入、请求去重、创建会话/运行、人工审批、结果核对、产物分页读回与 SSE 事件回放；不创建也不执行 LangGraph。
-- **Worker 进程（`apps/worker`）**：通过 `bootstrap/execution.py`（`build_worker_assembly`）按 `HARNESS_AGENT_PROFILES`（或兼容单值 `HARNESS_AGENT_PROFILE`）与 `HARNESS_PLUGIN_MODULES` 逐 Agent 装配独立执行引擎并注册到 `AgentRegistry`；领取 PostgreSQL 中的 `queued` run 后按 `agent_id` 隔离路由，管理状态提交、写操作回执与异常恢复；单进程默认并发槽位为 `1`（可通过 `HARNESS_WORKER_MAX_CONCURRENT_RUNS` 配置 `1~64`）。
+- **Worker 进程（`apps/worker`）**：通过 `bootstrap/execution.py`（`build_worker_assembly`）按 `AGENT_RUNTIME_AGENT_PROFILES`（或兼容单值 `AGENT_RUNTIME_AGENT_PROFILE`）与 `AGENT_RUNTIME_PLUGIN_MODULES` 逐 Agent 装配独立执行引擎并注册到 `AgentRegistry`；领取 PostgreSQL 中的 `queued` run 后按 `agent_id` 隔离路由，管理状态提交、写操作回执与异常恢复；单进程默认并发槽位为 `1`（可通过 `AGENT_RUNTIME_WORKER_MAX_CONCURRENT_RUNS` 配置 `1~64`）。
 - **业务扩展隔离区（`domains/`）**：每个业务 Agent 独立成目录（当前包含 `assistant`、`knowledge`、`ticket_demo`），通过 `AgentPlugin` 挂载专属配置、提示词、工具、守卫与校验器，无需修改底座核心代码。
 - **外部依赖**：PostgreSQL 17（必选，见 `deploy/compose.core.yaml`）；Milvus、DashScope、DeepSeek、Langfuse 均为显式按需启用，未配置时不自动连接或探针。
 
@@ -52,20 +52,20 @@ tests/ (单元、装配、双业务端到端与真实 PostgreSQL 集成回归)
 ## 4. 数据、接口与鉴权
 
 - **HTTP / SSE 接口**：全部端点、错误结构与 SSE 协议详见 `.agents/docs/API.md`。
-- **数据库与迁移**：PostgreSQL 三套独立 Schema（`harness`、`harness_rag`、`harness_checkpoint`）与显式迁移约定详见 `.agents/docs/DATABASE.md`。
-- **鉴权模式**：由 `HARNESS_AUTH_MODE` 控制（见 `packages/agent_runtime/bootstrap/auth.py`）：
-  - `development`：读取 `HARNESS_DEV_IDENTITY_FILE` 本地 JSON 映射，支持运行时动态复查（`LiveDevelopmentAuthenticator`）。
-  - `jwt`：生产模式（`HARNESS_ENVIRONMENT=production` 配合使用），基于 `HARNESS_JWT_SECRET` 进行 HS256 验签，支持可选 `iss`/`aud` 校验。
+- **数据库与迁移**：PostgreSQL 三套独立 Schema（`runtime`、`runtime_rag`、`runtime_checkpoint`）与显式迁移约定详见 `.agents/docs/DATABASE.md`。
+- **鉴权模式**：由 `AGENT_RUNTIME_AUTH_MODE` 控制（见 `packages/agent_runtime/bootstrap/auth.py`）：
+  - `development`：读取 `AGENT_RUNTIME_DEV_IDENTITY_FILE` 本地 JSON 映射，支持运行时动态复查（`LiveDevelopmentAuthenticator`）。
+  - `jwt`：生产模式（`AGENT_RUNTIME_ENVIRONMENT=production` 配合使用），基于 `AGENT_RUNTIME_JWT_SECRET` 进行 HS256 验签，支持可选 `iss`/`aud` 校验。
 
 ## 5. 异步、流式与第三方边界
 
-- **API 与 Worker 解耦**：API 将 run 写入 PostgreSQL，Worker 异步领取并执行；事件持久化到 `harness.events`，API 通过 `GET /api/v1/runs/{run_id}/events` 以 SSE 流式回放。
+- **API 与 Worker 解耦**：API 将 run 写入 PostgreSQL，Worker 异步领取并执行；事件持久化到 `runtime.events`，API 通过 `GET /api/v1/runs/{run_id}/events` 以 SSE 流式回放。
 - **SSE 安全与租约**：支持 `Last-Event-ID` 断点续传，每批与每条事件发送前都会复查鉴权与 SSE 连接租约；断线时使用 `anyio.CancelScope(shield=True)` 限时释放连接名额。
-- **Checkpoint 隔离**：LangGraph `AsyncPostgresSaver` 固定使用独立 Schema `harness_checkpoint`，与业务表 `harness` 分离，不共享跨组件事务。
-- **可选第三方服务**：RAG（`HARNESS_RAG_ENABLED` + Milvus + 检索模型配置）、多模型提供商（DashScope/DeepSeek）、Langfuse 观测均为显式开启，未提供可信能力证据或密钥时不会自动发起外部请求。
+- **Checkpoint 隔离**：LangGraph `AsyncPostgresSaver` 固定使用独立 Schema `runtime_checkpoint`，与业务表 `runtime` 分离，不共享跨组件事务。
+- **可选第三方服务**：RAG（`AGENT_RUNTIME_RAG_ENABLED` + Milvus + 检索模型配置）、多模型提供商（DashScope/DeepSeek）、Langfuse 观测均为显式开启，未提供可信能力证据或密钥时不会自动发起外部请求。
 
 ## 6. 已知风险与待确认
 
-- **集成测试前置条件**：`tests/` 已建立单元测试、双业务端到端与真实 PostgreSQL 回归基线（`tests/test_dual_business_postgres.py`）；真实 PG 回归需显式提供专用隔离库 `HARNESS_DUAL_BUSINESS_TEST_DSN`，可选 RAG/Milvus 链路验证按需独立执行。
+- **集成测试前置条件**：`tests/` 已建立单元测试、双业务端到端与真实 PostgreSQL 回归基线（`tests/test_dual_business_postgres.py`）；真实 PG 回归需显式提供专用隔离库 `AGENT_RUNTIME_DUAL_BUSINESS_TEST_DSN`，可选 RAG/Milvus 链路验证按需独立执行。
 - **模型能力实测状态**：`.env.example` 与 `config/execution-profile.json` 中模型能力默认标记为未验证，不能在未实测情况下自填已验证证据。
 - **本地非跟踪残留**：根目录历史架构稿仅作本地资料留存，不纳入模板仓 Git 跟踪；若工作区出现 `harness/__pycache__` 为早期重构遗留缓存，非源码目录。

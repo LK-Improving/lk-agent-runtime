@@ -1,6 +1,6 @@
-"""双业务真实 PG 回归。显式设置 HARNESS_DUAL_BUSINESS_TEST_DSN 后才运行。
+"""双业务真实 PG 回归。显式设置 AGENT_RUNTIME_DUAL_BUSINESS_TEST_DSN 后才运行。
 
-目标须为 127.0.0.1 上预先创建的专用 harness_dual_business_test 数据库。
+目标须为 127.0.0.1 上预先创建的专用 agent_runtime_dual_business_test 数据库。
 用例显式安装核心与 checkpoint schema，保留测试记录供排查。
 """
 
@@ -98,9 +98,9 @@ class ScriptedModel:
 
 
 def _configure_workspace(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
-    dsn = os.getenv("HARNESS_DUAL_BUSINESS_TEST_DSN")
+    dsn = os.getenv("AGENT_RUNTIME_DUAL_BUSINESS_TEST_DSN")
     if not dsn:
-        pytest.skip("设置 HARNESS_DUAL_BUSINESS_TEST_DSN 后才运行真实 PG 回归")
+        pytest.skip("设置 AGENT_RUNTIME_DUAL_BUSINESS_TEST_DSN 后才运行真实 PG 回归")
     try:
         target = urlsplit(dsn)
         allowed = (
@@ -108,14 +108,14 @@ def _configure_workspace(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> tu
             and target.hostname == "127.0.0.1"
             and target.port is not None
             and bool(target.username and target.password)
-            and target.path == "/harness_dual_business_test"
+            and target.path == "/agent_runtime_dual_business_test"
             and not target.query
             and not target.fragment
         )
     except ValueError:
         allowed = False
     if not allowed:
-        pytest.fail("真实 PG 回归只允许显式指定本机专用 harness_dual_business_test 库", pytrace=False)
+        pytest.fail("真实 PG 回归只允许显式指定本机专用 agent_runtime_dual_business_test 库", pytrace=False)
 
     root = Path(__file__).resolve().parents[1]
     for name in (
@@ -148,18 +148,18 @@ def _configure_workspace(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> tu
         approver_token: {**identity, "subject_id": "approver", "roles": ["approver"]},
     }), encoding="utf-8")
     for key, value in {
-        "HARNESS_DATABASE_DSN": make_conninfo(dsn, hostaddr="127.0.0.1"),
-        "HARNESS_ENVIRONMENT": "development",
-        "HARNESS_AUTH_MODE": "development",
-        "HARNESS_DEV_IDENTITY_FILE": str(identities),
-        "HARNESS_AGENT_PROFILES": "assistant,ticket_demo",
-        "HARNESS_PLUGIN_MODULES": "domains.assistant.plugin:plugin,domains.ticket_demo.plugin:plugin",
-        "HARNESS_WORKER_MAX_CONCURRENT_RUNS": "1",
-        "HARNESS_ADMISSION_PROFILE_FILE": "",
-        "HARNESS_RETENTION_PROFILE_FILE": "",
-        "HARNESS_ACTIVATION_DIRECTORY": "",
-        "HARNESS_RAG_ENABLED": "false",
-        "HARNESS_LANGFUSE_ENABLED": "false",
+        "AGENT_RUNTIME_DATABASE_DSN": make_conninfo(dsn, hostaddr="127.0.0.1"),
+        "AGENT_RUNTIME_ENVIRONMENT": "development",
+        "AGENT_RUNTIME_AUTH_MODE": "development",
+        "AGENT_RUNTIME_DEV_IDENTITY_FILE": str(identities),
+        "AGENT_RUNTIME_AGENT_PROFILES": "assistant,ticket_demo",
+        "AGENT_RUNTIME_PLUGIN_MODULES": "domains.assistant.plugin:plugin,domains.ticket_demo.plugin:plugin",
+        "AGENT_RUNTIME_WORKER_MAX_CONCURRENT_RUNS": "1",
+        "AGENT_RUNTIME_ADMISSION_PROFILE_FILE": "",
+        "AGENT_RUNTIME_RETENTION_PROFILE_FILE": "",
+        "AGENT_RUNTIME_ACTIVATION_DIRECTORY": "",
+        "AGENT_RUNTIME_RAG_ENABLED": "false",
+        "AGENT_RUNTIME_LANGFUSE_ENABLED": "false",
         "LANGCHAIN_TRACING_V2": "false",
         "LANGSMITH_TRACING": "false",
     }.items():
@@ -316,9 +316,13 @@ async def _run_regression(
                         base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=20,
                         headers={"Authorization": f"Bearer {runner_token}"},
                     ) as client:
-                        while not server.started:
+                        while True:
+                            if server.started:
+                                break
                             await asyncio.sleep(0.05)
-                        while (await client.get("/api/health/ready")).status_code != 200:
+                        while True:
+                            if (await client.get("/api/health/ready")).status_code == 200:
+                                break
                             await asyncio.sleep(0.1)
                         await _exercise_dual_business(client, assembly, approver_token, tickets, model)
                 finally:

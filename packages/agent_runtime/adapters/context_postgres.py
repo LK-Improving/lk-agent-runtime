@@ -44,8 +44,8 @@ class PostgresContextSource:
         turns = []
         protected_task = None
         if profile.history_mode == "success_history":
-            rows = await (await conn.execute("""SELECT t.run_id,t.revision,t.messages,r.result->'task' AS task_state FROM harness.turns t
-                JOIN harness.runs r USING(run_id) JOIN harness.commits c USING(run_id)
+            rows = await (await conn.execute("""SELECT t.run_id,t.revision,t.messages,r.result->'task' AS task_state FROM runtime.turns t
+                JOIN runtime.runs r USING(run_id) JOIN runtime.commits c USING(run_id)
                 WHERE t.session_id=%s AND r.status='succeeded' ORDER BY t.revision LIMIT %s""",
                 (run.session_id, profile.max_history_turns + 1))).fetchall()
             if len(rows) > profile.max_history_turns:
@@ -66,8 +66,8 @@ class PostgresContextSource:
                 if task.pending_items or task.blockers:
                     protected_task = task.model_dump(mode="json", include={"objective", "source_turn_id", "constraints", "pending_items", "blockers"})
         pending = await (await conn.execute("""SELECT o.operation_id,o.state,o.tool->>'name' AS tool_name,
-            o.arguments,o.args_hash,a.state AS approval_state FROM harness.operations o
-            JOIN harness.approvals a USING(approval_id) WHERE o.run_id=%s
+            o.arguments,o.args_hash,a.state AS approval_state FROM runtime.operations o
+            JOIN runtime.approvals a USING(approval_id) WHERE o.run_id=%s
             AND o.state IN ('prepared','dispatched','unknown') ORDER BY o.operation_id LIMIT %s""",
             (run.run_id, profile.max_pending_operations + 1))).fetchall()
         if len(pending) > profile.max_pending_operations:

@@ -31,14 +31,14 @@ class PostgresRetrievalLedger:
         input_bytes = len(canonical_json(request.payload.model_dump(mode="json")).encode("utf-8"))
         async with self.uow.transaction() as conn:
             await conn.execute(
-                "INSERT INTO harness_rag.model_contexts(context_id,tenant_id,application_id,"
+                "INSERT INTO runtime_rag.model_contexts(context_id,tenant_id,application_id,"
                 "owner_kind,owner_id,knowledge_base_id,scope,limits,deadline) "
                 "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                 (scope.context_id, scope.tenant_id, scope.application_id, scope.owner_kind,
                  scope.owner_id, scope.knowledge_base_id, Jsonb(scope_data), Jsonb(limits_data), scope.deadline),
             )
             context = await (await conn.execute(
-                "SELECT *,clock_timestamp() AS db_now FROM harness_rag.model_contexts "
+                "SELECT *,clock_timestamp() AS db_now FROM runtime_rag.model_contexts "
                 "WHERE context_id=%s FOR UPDATE", (scope.context_id,),
             )).fetchone()
             if context is None or context["scope"] != scope_data or context["limits"] != limits_data:
@@ -46,7 +46,7 @@ class PostgresRetrievalLedger:
             if context["db_now"] >= context["deadline"]:
                 raise RuntimeFault("RETRIEVAL_DEADLINE_EXCEEDED", 409)
             existing = await (await conn.execute(
-                "SELECT * FROM harness_rag.model_calls WHERE context_id=%s AND call_id=%s",
+                "SELECT * FROM runtime_rag.model_calls WHERE context_id=%s AND call_id=%s",
                 (scope.context_id, request.call_id),
             )).fetchone()
             if existing is not None:
@@ -60,11 +60,11 @@ class PostgresRetrievalLedger:
                 or context["input_bytes_used"] + input_bytes > limits.max_input_bytes):
                 raise RuntimeFault("RETRIEVAL_BUDGET_EXCEEDED", 429)
             await conn.execute(
-                "UPDATE harness_rag.model_contexts SET calls_used=calls_used+1,"
+                "UPDATE runtime_rag.model_contexts SET calls_used=calls_used+1,"
                 "input_bytes_used=input_bytes_used+%s WHERE context_id=%s", (input_bytes, scope.context_id),
             )
             await conn.execute(
-                "INSERT INTO harness_rag.model_calls(context_id,call_id,attempt_id,request_fingerprint,"
+                "INSERT INTO runtime_rag.model_calls(context_id,call_id,attempt_id,request_fingerprint,"
                 "binding_hash,task_type,input_bytes,state) VALUES(%s,%s,%s,%s,%s,%s,%s,'reserved')",
                 (scope.context_id, request.call_id, request.attempt_id, request.fingerprint(),
                  request.binding_hash, request.payload.task_type, input_bytes),
@@ -78,7 +78,7 @@ class PostgresRetrievalLedger:
             raise RuntimeFault("RETRIEVAL_RESPONSE_BINDING_MISMATCH", 409)
         async with self.uow.transaction() as conn:
             updated = await conn.execute(
-                "UPDATE harness_rag.model_calls SET state='succeeded',result=%s,finished_at=clock_timestamp() "
+                "UPDATE runtime_rag.model_calls SET state='succeeded',result=%s,finished_at=clock_timestamp() "
                 "WHERE context_id=%s AND call_id=%s AND attempt_id=%s AND request_fingerprint=%s "
                 "AND state='reserved'",
                 (Jsonb(result.model_dump(mode="json")), request.scope.context_id, request.call_id,
@@ -90,7 +90,7 @@ class PostgresRetrievalLedger:
     async def fail(self, request: PreparedRetrievalCall, failure: JsonSnapshot) -> None:
         async with self.uow.transaction() as conn:
             updated = await conn.execute(
-                "UPDATE harness_rag.model_calls SET state='failed',failure=%s,finished_at=clock_timestamp() "
+                "UPDATE runtime_rag.model_calls SET state='failed',failure=%s,finished_at=clock_timestamp() "
                 "WHERE context_id=%s AND call_id=%s AND attempt_id=%s AND request_fingerprint=%s "
                 "AND state='reserved'",
                 (Jsonb(failure.as_object()), request.scope.context_id, request.call_id,

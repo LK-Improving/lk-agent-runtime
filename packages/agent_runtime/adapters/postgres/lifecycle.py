@@ -13,15 +13,15 @@ class PostgresRunLifecycle:
     events: PostgresEventJournal
 
     async def invalidate_summary(self, conn: Connection, row: Row, code: str) -> None:
-        installed = await (await conn.execute("SELECT to_regclass('harness.summary_candidates') IS NOT NULL AS present")).fetchone()
+        installed = await (await conn.execute("SELECT to_regclass('runtime.summary_candidates') IS NOT NULL AS present")).fetchone()
         if installed is None or not installed["present"]:
             return
-        candidate = await (await conn.execute("""UPDATE harness.summary_candidates
+        candidate = await (await conn.execute("""UPDATE runtime.summary_candidates
             SET state='invalid',invalidation_code=%s WHERE run_id=%s AND state='staged' RETURNING candidate_hash""",
             (code, row["run_id"]))).fetchone()
         if candidate is not None:
             actor = Principal.model_validate(row["principal"])
-            await conn.execute("""INSERT INTO harness.audit(tenant_id,subject_id,action,resource_id)
+            await conn.execute("""INSERT INTO runtime.audit(tenant_id,subject_id,action,resource_id)
                 VALUES(%s,%s,'summary.invalidated',%s)""", (actor.tenant_id, actor.subject_id, candidate["candidate_hash"]))
 
     async def terminate(self, conn: Connection, row: Row, status: str, code: str,
@@ -32,7 +32,7 @@ class PostgresRunLifecycle:
             draft = await (
                 await conn.execute(
                     (
-                        "UPDATE harness.answer_drafts SET state='invalid' WHERE run_id=%s "
+                        "UPDATE runtime.answer_drafts SET state='invalid' WHERE run_id=%s "
                         "AND state='published' RETURNING draft_id"
                     ),
                     (row["run_id"],),
@@ -49,7 +49,7 @@ class PostgresRunLifecycle:
             unknown = await (
                 await conn.execute(
                     (
-                        "SELECT operation_id FROM harness.operations WHERE run_id=%s AND "
+                        "SELECT operation_id FROM runtime.operations WHERE run_id=%s AND "
                         "state IN ('dispatched','unknown')"
                     ),
                     (row["run_id"],),
@@ -58,14 +58,14 @@ class PostgresRunLifecycle:
             if unknown:
                 await conn.execute(
                     (
-                        "UPDATE harness.operations SET state='unknown' WHERE run_id=%s "
+                        "UPDATE runtime.operations SET state='unknown' WHERE run_id=%s "
                         "AND state='dispatched'"
                     ),
                     (row["run_id"],),
                 )
                 await conn.execute(
                     (
-                        "UPDATE harness.runs SET "
+                        "UPDATE runtime.runs SET "
                         "status='reconciling',error_code=%s,execution_used_ms=execution_us"
                         "ed_ms+CASE WHEN execution_started_at IS NULL THEN 0 ELSE "
                         "greatest(0,extract(epoch FROM "
@@ -84,7 +84,7 @@ class PostgresRunLifecycle:
         await self.invalidate_summary(conn, row, code)
         await conn.execute(
             (
-                "UPDATE harness.runs SET "
+                "UPDATE runtime.runs SET "
                 "status=%s,error_code=%s,revision=revision+1,execution_used_ms=CAS"
                 "E WHEN execution_started_at IS NULL THEN execution_used_ms ELSE "
                 "execution_used_ms+greatest(0,extract(epoch FROM "
@@ -95,7 +95,7 @@ class PostgresRunLifecycle:
         )
         await conn.execute(
             (
-                "UPDATE harness.sessions SET active_run_id=NULL WHERE "
+                "UPDATE runtime.sessions SET active_run_id=NULL WHERE "
                 "session_id=%s AND active_run_id=%s"
             ),
             (row["session_id"], row["run_id"]),
@@ -105,8 +105,8 @@ class PostgresRunLifecycle:
             # 只有权威未执行证据允许终态释放动作guard；成功和unknown均保留。
             await conn.execute(
                 (
-                    "DELETE FROM harness.business_action_guards g USING "
-                    "harness.operations o WHERE g.operation_id=o.operation_id AND "
+                    "DELETE FROM runtime.business_action_guards g USING "
+                    "runtime.operations o WHERE g.operation_id=o.operation_id AND "
                     "o.run_id=%s AND o.state='not_executed'"
                 ),
                 (row["run_id"],),

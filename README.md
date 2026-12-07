@@ -10,7 +10,7 @@
 
 - **API 与 Worker 进程彻底隔离**：
   - `apps/api` 仅负责鉴权、准入限流、请求去重、会话/运行管理、审批、核对、产物分页读回与 SSE 回放，不创建也不执行 LangGraph。
-  - `apps/worker` 从 PostgreSQL 领取 `queued` 状态的 Run，按 `agent_id` 路由到对应执行引擎运行，支持单进程 `1~64` 并发槽位（`HARNESS_WORKER_MAX_CONCURRENT_RUNS`）。
+  - `apps/worker` 从 PostgreSQL 领取 `queued` 状态的 Run，按 `agent_id` 路由到对应执行引擎运行，支持单进程 `1~64` 并发槽位（`AGENT_RUNTIME_WORKER_MAX_CONCURRENT_RUNS`）。
 - **业务与底座解耦（多业务插件托管）**：
   - 每个业务 Agent 独立存放在 `domains/<biz>/` 与 `config/`，通过 `AgentPlugin` 注册读写工具、提示词、任务守卫与完成校验器，并由 `AgentRegistry` 隔离调度。
   - `packages/agent_runtime/` 底座核心不含具体业务 `agent_id` 的硬编码分支。
@@ -19,9 +19,9 @@
   - 面对 `unknown` 状态遵循“先核对、不盲目重放”原则，不因取消或超时提前释放业务锁。
   - 跨实体事务遵循 `session -> run -> operation/approval` 锁序，不持有数据库锁调用外部模型、工具或 Judge。
 - **状态一致与可恢复的流式协议**：
-  - PostgreSQL 按职责划分为三套独立 Schema：`harness`（核心运行治理，32 张表）、`harness_checkpoint`（LangGraph 状态检查点）、`harness_rag`（可选 RAG，24 张表）。
+  - PostgreSQL 按职责划分为三套独立 Schema：`runtime`（核心运行治理，32 张表）、`runtime_checkpoint`（LangGraph 状态检查点）、`runtime_rag`（可选 RAG，24 张表）。
   - Checkpoint 不等同于业务提交；成功 Turn、Revision、Commit、结果与终态事件同事务落库。
-  - SSE 事件先持久化到 `harness.events` 再推送，支持 `Last-Event-ID` 断点续传与实时权限/租约复查；首个公开 Delta 落库后禁止自动重生成。
+  - SSE 事件先持久化到 `runtime.events` 再推送，支持 `Last-Event-ID` 断点续传与实时权限/租约复查；首个公开 Delta 落库后禁止自动重生成。
 - **统一收口与服务端鉴权**：
   - 所有模型调用经由统一模型网关，所有工具调用经由统一读写协调器。
   - 租户/用户/应用范围严格来源于服务端鉴权生成的 `Principal`，支持本地开发映射（`development`）与生产 HS256 JWT（`jwt`）。
@@ -43,7 +43,7 @@ Client / Business App
                ▼
 ┌──────────────────────────────────────────────────────────┐
 │                     PostgreSQL 17                        │
-│  harness (核心治理) │ harness_checkpoint │ harness_rag   │
+│  runtime (核心治理) │ runtime_checkpoint │ runtime_rag   │
 └──────────────┬───────────────────────────────────────────┘
                │ 领取 queued Run / 持久化事件与提交
                ▼
@@ -130,24 +130,24 @@ cp .env.example .env
 核心必填项示例：
 
 ```env
-HARNESS_ENVIRONMENT=development
-HARNESS_AUTH_MODE=development
-HARNESS_DEV_IDENTITY_FILE=config/development-identities.json
+AGENT_RUNTIME_ENVIRONMENT=development
+AGENT_RUNTIME_AUTH_MODE=development
+AGENT_RUNTIME_DEV_IDENTITY_FILE=config/development-identities.json
 
 # 本地开发 PG 密码与业务连接串（端口由 deploy/compose.core.yaml 映射到 15435）
-HARNESS_CORE_PG_PASSWORD=your_local_dev_password
-HARNESS_DATABASE_DSN=postgresql://harness_runtime:your_local_dev_password@127.0.0.1:15435/harness_runtime
+AGENT_RUNTIME_CORE_PG_PASSWORD=your_local_dev_password
+AGENT_RUNTIME_DATABASE_DSN=postgresql://agent_runtime:your_local_dev_password@127.0.0.1:15435/agent_runtime
 
 # 单 Agent 或多 Agent 装配（逗号分隔）
-HARNESS_AGENT_PROFILE=assistant
-# HARNESS_AGENT_PROFILES=assistant,ticket_demo
-# HARNESS_PLUGIN_MODULES=domains.assistant.plugin:plugin,domains.ticket_demo.plugin:plugin
-HARNESS_WORKER_MAX_CONCURRENT_RUNS=1
+AGENT_RUNTIME_AGENT_PROFILE=assistant
+# AGENT_RUNTIME_AGENT_PROFILES=assistant,ticket_demo
+# AGENT_RUNTIME_PLUGIN_MODULES=domains.assistant.plugin:plugin,domains.ticket_demo.plugin:plugin
+AGENT_RUNTIME_WORKER_MAX_CONCURRENT_RUNS=1
 ```
 
 > 提示：
 > - 模型调用默认安全关闭，未填写真实 API Key 与经过实测的能力证据前不会向外部模型服务发起请求。
-> - `HARNESS_DEV_IDENTITY_FILE` 指向本地开发身份映射 JSON，生产环境请切换为 `HARNESS_ENVIRONMENT=production` 与 `HARNESS_AUTH_MODE=jwt` 并配置 `HARNESS_JWT_SECRET`。
+> - `AGENT_RUNTIME_DEV_IDENTITY_FILE` 指向本地开发身份映射 JSON，生产环境请切换为 `AGENT_RUNTIME_ENVIRONMENT=production` 与 `AGENT_RUNTIME_AUTH_MODE=jwt` 并配置 `AGENT_RUNTIME_JWT_SECRET`。
 
 ### 4. 启动本地 PostgreSQL
 
@@ -160,13 +160,13 @@ docker compose -f deploy/compose.core.yaml up -d
 API 与 Worker 启动时**禁止**自动执行建表或迁移，需通过显式 CLI 初始化：
 
 ```bash
-# 初始化核心业务表 (harness Schema)
+# 初始化核心业务表 (runtime Schema)
 uv run python -m agent_runtime.bootstrap.migrate
 
-# 初始化 LangGraph Checkpoint 表 (harness_checkpoint Schema)
+# 初始化 LangGraph Checkpoint 表 (runtime_checkpoint Schema)
 uv run python -m agent_runtime.bootstrap.checkpoints
 
-# 可选：启用 RAG 时初始化检索与入库表 (harness_rag Schema)
+# 可选：启用 RAG 时初始化检索与入库表 (runtime_rag Schema)
 uv run python -m agent_runtime.bootstrap.migrate_retrieval
 ```
 
@@ -212,8 +212,8 @@ curl http://127.0.0.1:18080/api/health/ready
    ```
 4. **通过环境变量挂载**：在 `.env` 中配置多业务托管：
    ```env
-   HARNESS_AGENT_PROFILES=assistant,my_biz
-   HARNESS_PLUGIN_MODULES=domains.assistant.plugin:plugin,domains.my_biz.plugin:plugin
+   AGENT_RUNTIME_AGENT_PROFILES=assistant,my_biz
+   AGENT_RUNTIME_PLUGIN_MODULES=domains.assistant.plugin:plugin,domains.my_biz.plugin:plugin
    ```
 
 ---
@@ -227,8 +227,8 @@ curl http://127.0.0.1:18080/api/health/ready
 uv run pytest -m "not integration and not rag"
 
 # 运行真实 PostgreSQL 集成测试（需指定独立隔离测试库，切勿指向正式开发库）
-# PowerShell: $env:HARNESS_DUAL_BUSINESS_TEST_DSN="postgresql://..."
-# Bash:       export HARNESS_DUAL_BUSINESS_TEST_DSN="postgresql://..."
+# PowerShell: $env:AGENT_RUNTIME_DUAL_BUSINESS_TEST_DSN="postgresql://..."
+# Bash:       export AGENT_RUNTIME_DUAL_BUSINESS_TEST_DSN="postgresql://..."
 uv run pytest -m integration
 ```
 
@@ -245,9 +245,9 @@ uv run mypy
 
 | 模块 | 用途 |
 | --- | --- |
-| `migrate` | 迁移核心 `harness` Schema |
-| `checkpoints` | 初始化 LangGraph `harness_checkpoint` Schema |
-| `migrate_retrieval` | 迁移可选 `harness_rag` Schema |
+| `migrate` | 迁移核心 `runtime` Schema |
+| `checkpoints` | 初始化 LangGraph `runtime_checkpoint` Schema |
+| `migrate_retrieval` | 迁移可选 `runtime_rag` Schema |
 | `worker` | 启动异步执行 Worker |
 | `control` | 发布控制与受控运行恢复 |
 | `evaluate` | 离线/在线评测与版本门禁 |

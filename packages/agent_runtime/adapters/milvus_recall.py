@@ -27,7 +27,7 @@ class MilvusRecall:
             "kb": ticket.pin.knowledge_base_id, "generation": ticket.pin.generation_id,
         }.items())
         request = self.transport.Prepare.search_requests_with_expr(
-            "harness_g_" + ticket.pin.generation_id, field,
+            "runtime_g_" + ticket.pin.generation_id, field,
             {"metric_type": "COSINE" if field == "dense" else "BM25", "params": {}},
             ticket.profile.recall_limit, data=[value], expr=guard, output_fields=[],
             use_default_consistency=False, consistency_level=0,

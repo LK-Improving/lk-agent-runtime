@@ -25,7 +25,7 @@ class PostgresEventJournal:
     ) -> None:
         if self.drafts and event_type in {"answer.started", "answer.delta", "run.completed"}:
             draft = await (
-                await conn.execute("SELECT * FROM harness.answer_drafts WHERE run_id=%s", (run_id,))
+                await conn.execute("SELECT * FROM runtime.answer_drafts WHERE run_id=%s", (run_id,))
             ).fetchone()
             if draft:
                 if event_type != "run.completed":
@@ -39,14 +39,14 @@ class PostgresEventJournal:
                 if draft["published_offset"] != len(candidate.answer):
                     raise RuntimeFault("ANSWER_PUBLICATION_INCOMPLETE")
                 await conn.execute(
-                    "UPDATE harness.answer_drafts SET state='committed' WHERE run_id=%s", (run_id,)
+                    "UPDATE runtime.answer_drafts SET state='committed' WHERE run_id=%s", (run_id,)
                 )
         if self.writes and event_type in {"run.failed", "run.cancelled", "run.expired"}:
             effects = await (
                 await conn.execute(
                     (
                         "SELECT operation_id,state,receipt->>'external_reference' AS "
-                        "external_reference FROM harness.operations WHERE run_id=%s AND "
+                        "external_reference FROM runtime.operations WHERE run_id=%s AND "
                         "attempts>0"
                     ),
                     (run_id,),
@@ -71,13 +71,13 @@ class PostgresEventJournal:
         returning = "RETURNING event_seq,clock_timestamp() AS now"
         if observed:
             returning += """, EXISTS (
-                SELECT 1 FROM harness.sessions s WHERE s.session_id=harness.runs.session_id
+                SELECT 1 FROM runtime.sessions s WHERE s.session_id=runtime.runs.session_id
                   AND s.revoked_at IS NULL AND s.purged_at IS NULL
                   AND s.retention_policy->'external_trace_copies'='true'::jsonb
                 ) AS external_trace_allowed"""
         row = await one(
             conn,
-            "UPDATE harness.runs SET event_seq=event_seq+1 WHERE run_id=%s " + returning,
+            "UPDATE runtime.runs SET event_seq=event_seq+1 WHERE run_id=%s " + returning,
             (run_id,),
         )
         event = RuntimeEvent(
@@ -88,7 +88,7 @@ class PostgresEventJournal:
             payload=payload,
         )
         await conn.execute(
-            "INSERT INTO harness.events(run_id,seq,type,payload,timestamp) VALUES(%s,%s,%s,%s,%s)",
+            "INSERT INTO runtime.events(run_id,seq,type,payload,timestamp) VALUES(%s,%s,%s,%s,%s)",
             (run_id, event.seq, event.type, Jsonb(event.payload), event.timestamp),
         )
         if observed and row["external_trace_allowed"]:

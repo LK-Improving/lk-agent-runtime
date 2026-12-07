@@ -34,14 +34,14 @@ def build_authenticator(settings: AuthSettingsLike) -> tuple[IdentityProvider, s
     """根据 ServerSettings 构造认证器与用于 manifest 的非秘密身份源哈希。"""
     if settings.auth_mode == "development":
         if settings.identity_file is None:
-            raise ValueError("development 认证模式必须配置 HARNESS_DEV_IDENTITY_FILE")
+            raise ValueError("development 认证模式必须配置 AGENT_RUNTIME_DEV_IDENTITY_FILE")
         live = LiveDevelopmentAuthenticator(settings.identity_file, settings.environment)
         DevelopmentAuthenticator(live.identities(), environment=settings.environment)
         ref = canonical_hash({"mode": "development-live@1", "path": str(settings.identity_file)})
         return live, ref
     if settings.auth_mode == "jwt":
         if settings.jwt_secret is None:
-            raise ValueError("jwt 认证模式必须配置 HARNESS_JWT_SECRET")
+            raise ValueError("jwt 认证模式必须配置 AGENT_RUNTIME_JWT_SECRET")
         auth = JwtAuthenticator(
             settings.jwt_secret.get_secret_value(),
             issuer=settings.jwt_issuer,
@@ -56,5 +56,5 @@ def build_authenticator(settings: AuthSettingsLike) -> tuple[IdentityProvider, s
         )
         return auth, ref
     raise ValueError(
-        f"不支持的认证模式 HARNESS_AUTH_MODE={settings.auth_mode}（仅支持 development / jwt）"
+        f"不支持的认证模式 AGENT_RUNTIME_AUTH_MODE={settings.auth_mode}（仅支持 development / jwt）"
     )

@@ -35,8 +35,8 @@ class PostgresIngestionRepository:
     async def _authorize(self, conn: Connection, principal: Principal, kb_id: str) -> None:
         self._role(self.current_identity(principal), kb_id)
         row = await (await conn.execute(
-            "SELECT k.revoked_at FROM harness_rag.knowledge_bases k "
-            "JOIN harness_rag.knowledge_grants g USING(tenant_id,application_id,knowledge_base_id) "
+            "SELECT k.revoked_at FROM runtime_rag.knowledge_bases k "
+            "JOIN runtime_rag.knowledge_grants g USING(tenant_id,application_id,knowledge_base_id) "
             "WHERE k.tenant_id=%s AND k.application_id=%s AND k.knowledge_base_id=%s "
             "AND g.subject_id=%s FOR UPDATE OF k,g",
             (principal.tenant_id, principal.application_id, kb_id, principal.subject_id),
@@ -58,13 +58,13 @@ class PostgresIngestionRepository:
         self._role(self.current_identity(principal), kb_id)
         async with self.uow.transaction() as conn:
             created = await conn.execute(
-                "INSERT INTO harness_rag.knowledge_bases(tenant_id,application_id,knowledge_base_id,"
+                "INSERT INTO runtime_rag.knowledge_bases(tenant_id,application_id,knowledge_base_id,"
                 "created_by) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                 (principal.tenant_id, principal.application_id, kb_id, principal.subject_id),
             )
             if created.rowcount == 1:
                 await conn.execute(
-                    "INSERT INTO harness_rag.knowledge_grants VALUES(%s,%s,%s,%s)",
+                    "INSERT INTO runtime_rag.knowledge_grants VALUES(%s,%s,%s,%s)",
                     (principal.tenant_id, principal.application_id, kb_id, principal.subject_id),
                 )
             await self._authorize(conn, principal, kb_id)
@@ -72,7 +72,7 @@ class PostgresIngestionRepository:
     async def _document(self, conn: Connection, principal: Principal, kb_id: str,
                         document_id: str) -> None:
         row = await (await conn.execute(
-            "SELECT revoked_at FROM harness_rag.documents WHERE tenant_id=%s AND application_id=%s "
+            "SELECT revoked_at FROM runtime_rag.documents WHERE tenant_id=%s AND application_id=%s "
             "AND knowledge_base_id=%s AND document_id=%s FOR UPDATE",
             (principal.tenant_id, principal.application_id, kb_id, document_id),
         )).fetchone()
@@ -83,7 +83,7 @@ class PostgresIngestionRepository:
                    *, allow_revoked_document: bool = False) -> Row:
         # 无锁读取仅用于确定锁定次序，拿齐锁后重读；不交付未授权内容。
         hint = await (await conn.execute(
-            "SELECT knowledge_base_id,document_id FROM harness_rag.ingestion_jobs "
+            "SELECT knowledge_base_id,document_id FROM runtime_rag.ingestion_jobs "
             "WHERE job_id=%s AND tenant_id=%s AND application_id=%s AND subject_id=%s",
             (job_id, principal.tenant_id, principal.application_id, principal.subject_id),
         )).fetchone()
@@ -93,7 +93,7 @@ class PostgresIngestionRepository:
         if not allow_revoked_document:
             await self._document(conn, principal, hint["knowledge_base_id"], hint["document_id"])
         row = await (await conn.execute(
-            "SELECT * FROM harness_rag.ingestion_jobs WHERE job_id=%s FOR UPDATE", (job_id,),
+            "SELECT * FROM runtime_rag.ingestion_jobs WHERE job_id=%s FOR UPDATE", (job_id,),
         )).fetchone()
         if row is None:
             raise RuntimeFault("INGESTION_JOB_NOT_FOUND", 404)
@@ -106,17 +106,17 @@ class PostgresIngestionRepository:
                                       "profile": profile.model_dump(mode="json")})
         async with self.uow.transaction() as conn:
             await self._authorize(conn, principal, kb_id)
-            lifecycle = await (await conn.execute("SELECT to_regclass('harness_rag.cleanup_steps') AS table_ref")).fetchone()
+            lifecycle = await (await conn.execute("SELECT to_regclass('runtime_rag.cleanup_steps') AS table_ref")).fetchone()
             if lifecycle is not None and lifecycle["table_ref"] is not None:
-                deleting = await (await conn.execute("SELECT 1 FROM harness_rag.cleanup_steps s "
-                    "JOIN harness_rag.cleanup_jobs j USING(job_id) WHERE j.tenant_id=%s AND j.application_id=%s "
+                deleting = await (await conn.execute("SELECT 1 FROM runtime_rag.cleanup_steps s "
+                    "JOIN runtime_rag.cleanup_jobs j USING(job_id) WHERE j.tenant_id=%s AND j.application_id=%s "
                     "AND j.knowledge_base_id=%s AND s.kind='source' AND s.state='running' "
                     "AND s.target->'source'->>'object_id'=%s LIMIT 1",
                     (principal.tenant_id, principal.application_id, kb_id, source.object_id))).fetchone()
                 if deleting:
                     raise RuntimeFault("INGESTION_SOURCE_CLEANUP_IN_PROGRESS", 409)
             old = await (await conn.execute(
-                "SELECT * FROM harness_rag.ingestion_jobs WHERE tenant_id=%s AND application_id=%s "
+                "SELECT * FROM runtime_rag.ingestion_jobs WHERE tenant_id=%s AND application_id=%s "
                 "AND knowledge_base_id=%s AND request_id=%s",
                 (principal.tenant_id, principal.application_id, kb_id, upload.request_id),
             )).fetchone()
@@ -126,13 +126,13 @@ class PostgresIngestionRepository:
                 await self._document(conn, principal, kb_id, old["document_id"])
                 return job_view(old)
             await conn.execute(
-                "INSERT INTO harness_rag.documents(tenant_id,application_id,knowledge_base_id,"
+                "INSERT INTO runtime_rag.documents(tenant_id,application_id,knowledge_base_id,"
                 "document_id) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                 (principal.tenant_id, principal.application_id, kb_id, upload.document_id),
             )
             await self._document(conn, principal, kb_id, upload.document_id)
             row = await (await conn.execute(
-                "INSERT INTO harness_rag.ingestion_jobs(job_id,tenant_id,application_id,knowledge_base_id,"
+                "INSERT INTO runtime_rag.ingestion_jobs(job_id,tenant_id,application_id,knowledge_base_id,"
                 "document_id,subject_id,request_id,fingerprint,version_id,source,upload,profile,state) "
                 "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued') RETURNING *",
                 (uuid4().hex, principal.tenant_id, principal.application_id, kb_id, upload.document_id,
@@ -158,7 +158,7 @@ class PostgresIngestionRepository:
             if row["state"] != expected:
                 raise RuntimeFault("INGESTION_JOB_BUSY", 409)
             await conn.execute(
-                "UPDATE harness_rag.ingestion_jobs SET state=%s,updated_at=clock_timestamp() "
+                "UPDATE runtime_rag.ingestion_jobs SET state=%s,updated_at=clock_timestamp() "
                 "WHERE job_id=%s", (target, job_id),
             )
 
@@ -184,20 +184,20 @@ class PostgresIngestionRepository:
             if cursor > profile.max_characters:
                 raise RuntimeFault("INGESTION_CHUNKS_INVALID", 422)
             await conn.execute(
-                "INSERT INTO harness_rag.document_versions(version_id,job_id,source,parser_profile,"
+                "INSERT INTO runtime_rag.document_versions(version_id,job_id,source,parser_profile,"
                 "content_hash,chunk_count) VALUES(%s,%s,%s,%s,%s,%s)",
                 (row["version_id"], job_id, Jsonb(row["source"]), Jsonb(row["profile"]),
                  canonical_hash("".join(c.body for c in chunks)), len(chunks)),
             )
             for chunk in chunks:
                 await conn.execute(
-                    "INSERT INTO harness_rag.chunks(chunk_id,version_id,ordinal,start_offset,"
+                    "INSERT INTO runtime_rag.chunks(chunk_id,version_id,ordinal,start_offset,"
                     "end_offset,body,body_hash) VALUES(%s,%s,%s,%s,%s,%s,%s)",
                     (canonical_hash({"version": row["version_id"], "ordinal": chunk.ordinal}),
                      row["version_id"], chunk.ordinal, chunk.start, chunk.end, chunk.body, chunk.body_hash),
                 )
             updated = await (await conn.execute(
-                "UPDATE harness_rag.ingestion_jobs SET state='succeeded',chunks_written=%s,"
+                "UPDATE runtime_rag.ingestion_jobs SET state='succeeded',chunks_written=%s,"
                 "updated_at=clock_timestamp() WHERE job_id=%s RETURNING *", (len(chunks), job_id),
             )).fetchone()
             if updated is None:
@@ -211,6 +211,6 @@ class PostgresIngestionRepository:
             if row["state"] in {"failed", "succeeded"}:
                 return
             await conn.execute(
-                "UPDATE harness_rag.ingestion_jobs SET state='failed',error_code=%s,"
+                "UPDATE runtime_rag.ingestion_jobs SET state='failed',error_code=%s,"
                 "updated_at=clock_timestamp() WHERE job_id=%s", (code, job_id),
             )

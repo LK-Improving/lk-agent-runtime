@@ -21,9 +21,9 @@ from agent_runtime.contracts.snapshots import JsonSnapshot
 
 
 def operator(root: Path, auth: LiveDevelopmentAuthenticator) -> Principal:
-    configured = dotenv_values(root / ".env").get("HARNESS_OPERATOR_TOKEN")
+    configured = dotenv_values(root / ".env").get("AGENT_RUNTIME_OPERATOR_TOKEN")
     token = (
-        os.environ.get("HARNESS_OPERATOR_TOKEN")
+        os.environ.get("AGENT_RUNTIME_OPERATOR_TOKEN")
         or configured
         or getpass.getpass("本地操作者Token（不回显）：")
     )
@@ -116,8 +116,8 @@ async def control(
         proof: JsonSnapshot | None = None
         if state.values:
             if (
-                state.values.get("harness_run_id") != run.run_id
-                or state.values.get("harness_manifest_hash") != run.manifest.content_hash()
+                state.values.get("runtime_run_id") != run.run_id
+                or state.values.get("runtime_manifest_hash") != run.manifest.content_hash()
             ):
                 raise RuntimeFault("RECOVERY_CHECKPOINT_BINDING_MISMATCH")
             interrupts = [item for task in state.tasks for item in task.interrupts]

@@ -30,7 +30,7 @@ def local_sources(root: Path, values: dict[str, str]) -> LocalSourceStore:
     from agent_runtime.adapters.ingestion_sources import LocalSourceStore
     from agent_runtime.bootstrap.ingestion import IngestionConfiguration
 
-    config_ref = values.get("HARNESS_INGESTION_CONFIG_FILE", "")
+    config_ref = values.get("AGENT_RUNTIME_INGESTION_CONFIG_FILE", "")
     if not config_ref:
         raise RuntimeFault("INGESTION_CONFIGURATION_REQUIRED", 503)
     path = root / config_ref
@@ -59,7 +59,7 @@ class ConfiguredIndexes:
         from agent_runtime.adapters.milvus_index import MilvusDualIndex
         from agent_runtime.bootstrap.indexing import IndexConfiguration
 
-        ref = self.values.get("HARNESS_INDEX_CONFIG_FILE", "")
+        ref = self.values.get("AGENT_RUNTIME_INDEX_CONFIG_FILE", "")
         if not ref:
             raise RuntimeFault("INDEX_CONFIGURATION_REQUIRED", 503)
         path = self.root / ref
@@ -75,20 +75,20 @@ async def execute(root: Path, args: argparse.Namespace) -> dict[str, object]:
     from agent_runtime.bootstrap.providers import model_values
 
     values = model_values(root)
-    if values.get("HARNESS_RAG_ENABLED", "false").lower() != "true":
+    if values.get("AGENT_RUNTIME_RAG_ENABLED", "false").lower() != "true":
         raise RuntimeFault("RAG_DISABLED", 503)
-    identity_ref, dsn = values.get("HARNESS_DEV_IDENTITY_FILE", ""), values.get("HARNESS_DATABASE_DSN", "")
-    if not identity_ref or not dsn or values.get("HARNESS_AUTH_MODE", "development") != "development":
+    identity_ref, dsn = values.get("AGENT_RUNTIME_DEV_IDENTITY_FILE", ""), values.get("AGENT_RUNTIME_DATABASE_DSN", "")
+    if not identity_ref or not dsn or values.get("AGENT_RUNTIME_AUTH_MODE", "development") != "development":
         raise RuntimeFault("CLEANUP_AUTH_CONFIGURATION_REQUIRED", 503)
     from agent_runtime.adapters.development_auth import LiveDevelopmentAuthenticator
     from agent_runtime.adapters.lifecycle_postgres import PostgresLifecycleRepository
 
-    auth = LiveDevelopmentAuthenticator(root / identity_ref, values.get("HARNESS_ENVIRONMENT", "development"))
-    token = values.get("HARNESS_OPERATOR_TOKEN") or getpass.getpass("知识管理Token（不回显）：")
+    auth = LiveDevelopmentAuthenticator(root / identity_ref, values.get("AGENT_RUNTIME_ENVIRONMENT", "development"))
+    token = values.get("AGENT_RUNTIME_OPERATOR_TOKEN") or getpass.getpass("知识管理Token（不回显）：")
     actor = auth.authenticate("Bearer " + token)
     repository = PostgresLifecycleRepository(dsn, auth.current)
     async with repository.uow.transaction() as conn:
-        versions = await (await conn.execute("SELECT version FROM harness_rag.schema_versions ORDER BY version")).fetchall()
+        versions = await (await conn.execute("SELECT version FROM runtime_rag.schema_versions ORDER BY version")).fetchall()
         if [row["version"] for row in versions] != [1]:
             raise RuntimeFault("CLEANUP_EXPLICIT_MIGRATION_REQUIRED", 503)
     if args.command in {"revoke", "delete"}:

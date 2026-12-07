@@ -34,16 +34,16 @@ class PostgresArtifactRetention:
         # 不接受跨主体管理捷径；评测会话仍执行原授权/有效期校验。
         await self.execution._session(conn, actor, session_id, lock=True)
         ref = await self.execution._one(
-            conn, "SELECT run_id FROM harness.artifacts WHERE artifact_ref=%s AND session_id=%s",
+            conn, "SELECT run_id FROM runtime.artifacts WHERE artifact_ref=%s AND session_id=%s",
             (artifact_ref, session_id),
         )
         await self.execution._one(
-            conn, "SELECT run_id FROM harness.runs WHERE run_id=%s AND session_id=%s FOR UPDATE",
+            conn, "SELECT run_id FROM runtime.runs WHERE run_id=%s AND session_id=%s FOR UPDATE",
             (ref["run_id"], session_id),
         )
         return await self.execution._one(
             conn, """SELECT artifact_ref,session_id,run_id,operation_id,content_hash,expires_at,revoked_at,purged_at
-                FROM harness.artifacts WHERE artifact_ref=%s AND session_id=%s FOR UPDATE""",
+                FROM runtime.artifacts WHERE artifact_ref=%s AND session_id=%s FOR UPDATE""",
             (artifact_ref, session_id),
         )
 
@@ -53,28 +53,28 @@ class PostgresArtifactRetention:
             SELECT clock_timestamp() AS checked_at,
                 r.status NOT IN ('succeeded','partial','failed','cancelled','expired') AS source_run_active,
                 s.active_run_id IS NOT NULL AS session_active,
-                EXISTS(SELECT 1 FROM harness.operations o JOIN harness.runs x USING(run_id)
+                EXISTS(SELECT 1 FROM runtime.operations o JOIN runtime.runs x USING(run_id)
                     WHERE x.session_id=t.session_id AND o.state IN ('prepared','dispatched','unknown')) AS unresolved_write,
-                EXISTS(SELECT 1 FROM harness.approvals a JOIN harness.operations o USING(operation_id)
-                    JOIN harness.runs x ON x.run_id=o.run_id
+                EXISTS(SELECT 1 FROM runtime.approvals a JOIN runtime.operations o USING(operation_id)
+                    JOIN runtime.runs x ON x.run_id=o.run_id
                     WHERE x.session_id=t.session_id AND a.state='pending') AS pending_approval,
-                EXISTS(SELECT 1 FROM harness.evaluation_contexts e WHERE e.context_id=s.evaluation_context_id
+                EXISTS(SELECT 1 FROM runtime.evaluation_contexts e WHERE e.context_id=s.evaluation_context_id
                     AND e.revoked_at IS NULL AND e.expires_at>clock_timestamp()) AS active_evaluation,
-                (EXISTS(SELECT 1 FROM harness.read_operations o WHERE o.run_id=t.run_id
+                (EXISTS(SELECT 1 FROM runtime.read_operations o WHERE o.run_id=t.run_id
                     AND o.operation_id=t.operation_id AND o.receipt IS NOT NULL)
-                 OR EXISTS(SELECT 1 FROM harness.operations o WHERE o.run_id=t.run_id
+                 OR EXISTS(SELECT 1 FROM runtime.operations o WHERE o.run_id=t.run_id
                     AND o.operation_id=t.operation_id AND o.receipt IS NOT NULL)) AS source_receipt_retained,
-                EXISTS(SELECT 1 FROM harness.read_operations o WHERE o.tool_name='read_artifact'
+                EXISTS(SELECT 1 FROM runtime.read_operations o WHERE o.tool_name='read_artifact'
                     AND o.arguments->>'artifact_ref'=t.ref) AS readback_reference_retained,
-                EXISTS(SELECT 1 FROM harness.model_calls m JOIN harness.runs x USING(run_id)
+                EXISTS(SELECT 1 FROM runtime.model_calls m JOIN runtime.runs x USING(run_id)
                     WHERE x.session_id=t.session_id) AS model_request_retained,
-                EXISTS(SELECT 1 FROM harness.turns h WHERE h.session_id=t.session_id) AS session_history_retained,
+                EXISTS(SELECT 1 FROM runtime.turns h WHERE h.session_id=t.session_id) AS session_history_retained,
                 r.owner_id IS NOT NULL AS checkpoint_scope_retained,
-                (EXISTS(SELECT 1 FROM harness.artifact_deletion_requests d WHERE d.artifact_ref=t.ref)
-                 OR EXISTS(SELECT 1 FROM harness.cleanup_jobs j WHERE j.session_id=t.session_id
+                (EXISTS(SELECT 1 FROM runtime.artifact_deletion_requests d WHERE d.artifact_ref=t.ref)
+                 OR EXISTS(SELECT 1 FROM runtime.cleanup_jobs j WHERE j.session_id=t.session_id
                     AND j.request->>'reason'='delete' AND (j.kind='session' OR j.request->>'artifact_ref'=t.ref))) AS deletion_requested
-            FROM target t JOIN harness.runs r ON r.run_id=t.run_id
-                JOIN harness.sessions s ON s.session_id=t.session_id
+            FROM target t JOIN runtime.runs r ON r.run_id=t.run_id
+                JOIN runtime.sessions s ON s.session_id=t.session_id
             """, (row["run_id"], row["session_id"], row["artifact_ref"], row["operation_id"]))
         denial = None
         try:
@@ -109,7 +109,7 @@ class PostgresArtifactRetention:
         async with self.execution._transaction() as conn:
             row = await self._lock(conn, actor, session_id, artifact_ref)
             old = await (await conn.execute(
-                "SELECT request_hash FROM harness.artifact_deletion_requests WHERE session_id=%s AND request_id=%s",
+                "SELECT request_hash FROM runtime.artifact_deletion_requests WHERE session_id=%s AND request_id=%s",
                 (session_id, request.request_id),
             )).fetchone()
             if old is not None and old["request_hash"] != digest:
@@ -117,14 +117,14 @@ class PostgresArtifactRetention:
             if row["content_hash"] != request.expected_content_hash:
                 raise RuntimeFault("ARTIFACT_DELETE_CONTENT_MISMATCH", 409)
             if old is None:
-                await conn.execute("""INSERT INTO harness.artifact_deletion_requests
+                await conn.execute("""INSERT INTO runtime.artifact_deletion_requests
                     (session_id,request_id,artifact_ref,request_hash,expected_content_hash,actor)
                     VALUES(%s,%s,%s,%s,%s,%s)""",
                     (session_id, request.request_id, artifact_ref, digest, request.expected_content_hash,
                      Jsonb(actor.model_dump(mode="json"))),
                 )
                 # 即使活动证据阻断清理，也先撤权；不更新原始到期或正文。
-                row = await self.execution._one(conn, """UPDATE harness.artifacts SET
+                row = await self.execution._one(conn, """UPDATE runtime.artifacts SET
                     revoked_at=coalesce(revoked_at,clock_timestamp()) WHERE artifact_ref=%s
                     RETURNING artifact_ref,session_id,run_id,operation_id,content_hash,expires_at,revoked_at""",
                     (artifact_ref,),

@@ -48,10 +48,10 @@ class PostgresRetrievalRepository:
             or f"kb:{kb_id}" not in current.resource_scopes):
             raise RuntimeFault("RETRIEVAL_ACCESS_DENIED", 403)
         row = await (await conn.execute(
-            "SELECT revoked_at FROM harness_rag.knowledge_bases k WHERE tenant_id=%s AND application_id=%s "
-            "AND knowledge_base_id=%s AND (EXISTS(SELECT 1 FROM harness_rag.knowledge_read_grants g "
+            "SELECT revoked_at FROM runtime_rag.knowledge_bases k WHERE tenant_id=%s AND application_id=%s "
+            "AND knowledge_base_id=%s AND (EXISTS(SELECT 1 FROM runtime_rag.knowledge_read_grants g "
             "WHERE (g.tenant_id,g.application_id,g.knowledge_base_id)=(k.tenant_id,k.application_id,k.knowledge_base_id) "
-            "AND g.subject_id=%s) OR EXISTS(SELECT 1 FROM harness_rag.knowledge_grants g "
+            "AND g.subject_id=%s) OR EXISTS(SELECT 1 FROM runtime_rag.knowledge_grants g "
             "WHERE (g.tenant_id,g.application_id,g.knowledge_base_id)=(k.tenant_id,k.application_id,k.knowledge_base_id) "
             "AND g.subject_id=%s)) FOR SHARE OF k",
             (actor.tenant_id, actor.application_id, kb_id, actor.subject_id, actor.subject_id),
@@ -62,7 +62,7 @@ class PostgresRetrievalRepository:
     async def _pin(self, conn: Connection, actor: Principal, pin: SnapshotPin) -> IndexBinding:
         row = await (await conn.execute(
             "SELECT s.content_hash,s.state,j.generation_id,j.binding,j.state AS generation_state "
-            "FROM harness_rag.knowledge_snapshots s JOIN harness_rag.index_jobs j USING(generation_id) "
+            "FROM runtime_rag.knowledge_snapshots s JOIN runtime_rag.index_jobs j USING(generation_id) "
             "WHERE s.snapshot_id=%s AND s.tenant_id=%s AND s.application_id=%s AND s.knowledge_base_id=%s "
             "FOR SHARE OF s,j", (pin.snapshot_id, actor.tenant_id, actor.application_id, pin.knowledge_base_id),
         )).fetchone()
@@ -100,7 +100,7 @@ class PostgresRetrievalRepository:
                       current_owner: str | None = None, require_deadline: bool = True) -> Row:
         run, manifest, release, pin, binding = await self._run(
             conn, ticket.actor, current_owner or ticket.owner, ticket.scope.owner_id, ticket.pin.knowledge_base_id)
-        row = await (await conn.execute("SELECT * FROM harness_rag.retrieval_requests "
+        row = await (await conn.execute("SELECT * FROM runtime_rag.retrieval_requests "
                                        "WHERE retrieval_id=%s FOR UPDATE", (ticket.retrieval_id,))).fetchone()
         if (row is None or RetrievalTicket.model_validate(row["ticket"]) != ticket or pin != ticket.pin
             or binding != ticket.index_binding or manifest.content_hash() != ticket.scope.manifest_hash
@@ -113,7 +113,7 @@ class PostgresRetrievalRepository:
     async def _stage(self, conn: Connection, ticket: RetrievalTicket, name: str, details: JsonSnapshot) -> None:
         if len(details.canonical_text.encode("utf-8")) > 4096:
             raise RuntimeFault("RETRIEVAL_AUDIT_LIMIT_EXCEEDED", 413)
-        await conn.execute("INSERT INTO harness_rag.retrieval_stages(retrieval_id,stage,details) VALUES(%s,%s,%s)",
+        await conn.execute("INSERT INTO runtime_rag.retrieval_stages(retrieval_id,stage,details) VALUES(%s,%s,%s)",
                            (ticket.retrieval_id, name, Jsonb(details.materialize())))
 
     async def open(self, actor: Principal, owner: str, run_id: str, kb_id: str,
@@ -126,7 +126,7 @@ class PostgresRetrievalRepository:
             if not query.query.strip() or len(query.query) > profile.query_characters:
                 raise RuntimeFault("RETRIEVAL_QUERY_LIMIT_EXCEEDED", 422)
             fingerprint = canonical_hash({"query": query.model_dump(mode="json"), "release": release.model_dump(mode="json")})
-            old = await (await conn.execute("SELECT * FROM harness_rag.retrieval_requests WHERE run_id=%s "
+            old = await (await conn.execute("SELECT * FROM runtime_rag.retrieval_requests WHERE run_id=%s "
                                            "AND knowledge_base_id=%s FOR UPDATE", (run_id, kb_id))).fetchone()
             if old is not None:
                 if old["fingerprint"] != fingerprint:
@@ -151,10 +151,10 @@ class PostgresRetrievalRepository:
                                  run["now"] + timedelta(seconds=profile.timeout_seconds)),
                 ),
             )
-            await conn.execute("UPDATE harness.runs SET model_reserved_tokens=model_reserved_tokens+%s "
+            await conn.execute("UPDATE runtime.runs SET model_reserved_tokens=model_reserved_tokens+%s "
                                "WHERE run_id=%s", (reserved, run_id))
             await conn.execute(
-                "INSERT INTO harness_rag.retrieval_requests(retrieval_id,run_id,knowledge_base_id,tenant_id,application_id,"
+                "INSERT INTO runtime_rag.retrieval_requests(retrieval_id,run_id,knowledge_base_id,tenant_id,application_id,"
                 "subject_id,request_id,fingerprint,ticket,parent_reserved_tokens,state) "
                 "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued')",
                 (retrieval_id, run_id, kb_id, actor.tenant_id, actor.application_id, actor.subject_id,
@@ -169,7 +169,7 @@ class PostgresRetrievalRepository:
             row = await self._locked(conn, ticket)
             if row["state"] != "queued":
                 raise RuntimeFault("RETRIEVAL_REQUEST_BUSY", 409)
-            await conn.execute("UPDATE harness_rag.retrieval_requests SET state='running',updated_at=clock_timestamp() "
+            await conn.execute("UPDATE runtime_rag.retrieval_requests SET state='running',updated_at=clock_timestamp() "
                                "WHERE retrieval_id=%s", (ticket.retrieval_id,))
             await self._stage(conn, ticket, "claimed", JsonSnapshot.capture({}))
 
@@ -185,17 +185,17 @@ class PostgresRetrievalRepository:
         actor, kb_id = ticket.actor, ticket.pin.knowledge_base_id
         rows = await (await conn.execute(
             "SELECT c.chunk_id,c.version_id,j.document_id,c.body_hash,c.body,m.body_hash AS member_hash "
-            "FROM harness_rag.snapshot_members m JOIN harness_rag.chunks c "
+            "FROM runtime_rag.snapshot_members m JOIN runtime_rag.chunks c "
             "ON (c.chunk_id,c.version_id)=(m.chunk_id,m.version_id) "
-            "JOIN harness_rag.document_versions v ON v.version_id=c.version_id "
-            "JOIN harness_rag.ingestion_jobs j ON j.job_id=v.job_id "
-            "JOIN harness_rag.documents d ON (d.tenant_id,d.application_id,d.knowledge_base_id,d.document_id)="
+            "JOIN runtime_rag.document_versions v ON v.version_id=c.version_id "
+            "JOIN runtime_rag.ingestion_jobs j ON j.job_id=v.job_id "
+            "JOIN runtime_rag.documents d ON (d.tenant_id,d.application_id,d.knowledge_base_id,d.document_id)="
             "(j.tenant_id,j.application_id,j.knowledge_base_id,j.document_id) "
-            "LEFT JOIN harness_rag.document_access a ON (a.tenant_id,a.application_id,a.knowledge_base_id,a.document_id)="
+            "LEFT JOIN runtime_rag.document_access a ON (a.tenant_id,a.application_id,a.knowledge_base_id,a.document_id)="
             "(d.tenant_id,d.application_id,d.knowledge_base_id,d.document_id) "
             "WHERE m.snapshot_id=%s AND c.chunk_id=ANY(%s) AND d.tenant_id=%s AND d.application_id=%s "
             "AND d.knowledge_base_id=%s AND d.revoked_at IS NULL AND j.state='succeeded' "
-            "AND (NOT coalesce(a.restricted,false) OR EXISTS(SELECT 1 FROM harness_rag.document_read_grants g "
+            "AND (NOT coalesce(a.restricted,false) OR EXISTS(SELECT 1 FROM runtime_rag.document_read_grants g "
             "WHERE (g.tenant_id,g.application_id,g.knowledge_base_id,g.document_id)="
             "(d.tenant_id,d.application_id,d.knowledge_base_id,d.document_id) AND g.subject_id=%s))",
             (ticket.pin.snapshot_id, list(ids), actor.tenant_id, actor.application_id, kb_id, actor.subject_id),
@@ -220,7 +220,7 @@ class PostgresRetrievalRepository:
 
     async def authorize(self, scope: RetrievalScope, payload: RetrievalPayload) -> None:
         async with self.uow.transaction() as conn:
-            hint = await (await conn.execute("SELECT ticket FROM harness_rag.retrieval_requests WHERE retrieval_id=%s",
+            hint = await (await conn.execute("SELECT ticket FROM runtime_rag.retrieval_requests WHERE retrieval_id=%s",
                                             (scope.context_id,))).fetchone()
             if hint is None:
                 raise RuntimeFault("RETRIEVAL_MODEL_OWNER_NOT_FOUND", 403)
@@ -265,11 +265,11 @@ class PostgresRetrievalRepository:
             if row["state"] != "running":
                 raise RuntimeFault("RETRIEVAL_REQUEST_INACTIVE", 409)
             await self._validate_result(conn, ticket, result)
-            stages = await (await conn.execute("SELECT stage FROM harness_rag.retrieval_stages "
+            stages = await (await conn.execute("SELECT stage FROM runtime_rag.retrieval_stages "
                                               "WHERE retrieval_id=%s", (ticket.retrieval_id,))).fetchall()
             if {r["stage"] for r in stages} != {"created", "claimed", "recall", "evidence"}:
                 raise RuntimeFault("RETRIEVAL_STAGE_RECEIPTS_INCOMPLETE", 409)
-            await conn.execute("UPDATE harness_rag.retrieval_requests SET state='succeeded',result=%s,result_hash=%s,"
+            await conn.execute("UPDATE runtime_rag.retrieval_requests SET state='succeeded',result=%s,result_hash=%s,"
                                "updated_at=clock_timestamp() WHERE retrieval_id=%s",
                                (Jsonb(result.model_dump(mode="json")), canonical_hash(result.model_dump(mode="json")),
                                 ticket.retrieval_id))
@@ -290,14 +290,14 @@ class PostgresRetrievalRepository:
             row = await self._locked(conn, ticket)
             if row["state"] != "running":
                 return
-            await conn.execute("UPDATE harness_rag.retrieval_requests SET state='failed',error_code=%s,"
+            await conn.execute("UPDATE runtime_rag.retrieval_requests SET state='failed',error_code=%s,"
                                "updated_at=clock_timestamp() WHERE retrieval_id=%s", (code, ticket.retrieval_id))
             await self._stage(conn, ticket, "failed", JsonSnapshot.capture({"code": code}))
 
     async def authorize_result_in_transaction(self, conn: Connection, actor: Principal, owner: str,
                                                run_id: str, result: RetrievalResult) -> RetrievalResult:
         """只复用已成功结果；新合法owner可重查证据，不接管调用、不改scope/期限或额度。"""
-        hint = await (await conn.execute("SELECT ticket FROM harness_rag.retrieval_requests WHERE retrieval_id=%s "
+        hint = await (await conn.execute("SELECT ticket FROM runtime_rag.retrieval_requests WHERE retrieval_id=%s "
                                         "AND run_id=%s AND tenant_id=%s AND application_id=%s AND subject_id=%s",
                                         (result.retrieval_id, run_id, actor.tenant_id, actor.application_id,
                                          actor.subject_id))).fetchone()
@@ -320,13 +320,13 @@ class PostgresRetrievalRepository:
 
     async def require_schema(self) -> None:
         async with self.uow.transaction() as conn:
-            rows = await (await conn.execute("SELECT version FROM harness_rag.schema_versions ORDER BY version")).fetchall()
+            rows = await (await conn.execute("SELECT version FROM runtime_rag.schema_versions ORDER BY version")).fetchall()
             if [row["version"] for row in rows] != [1]:
                 raise RuntimeFault("RETRIEVAL_EXPLICIT_MIGRATION_REQUIRED", 503)
 
     async def authorize_public_read(self, conn: Connection, actor: Principal, run: Row, session: Row) -> None:
         """结果/SSE回放的知识权限守卫；终态不需Worker所有权，但每页仍检查当前KB/文档权限。"""
-        release_row = await (await conn.execute("SELECT manifest FROM harness.releases WHERE tenant_id=%s "
+        release_row = await (await conn.execute("SELECT manifest FROM runtime.releases WHERE tenant_id=%s "
                                                "AND application_id=%s AND release_id=%s",
                                                (actor.tenant_id, actor.application_id, session["release_id"]))).fetchone()
         if release_row is None:
@@ -338,7 +338,7 @@ class PostgresRetrievalRepository:
         for pin in configuration.snapshots:
             await self._kb(conn, actor, pin.knowledge_base_id)
             await self._pin(conn, actor, pin)
-        records = await (await conn.execute("SELECT ticket,result,result_hash FROM harness_rag.retrieval_requests "
+        records = await (await conn.execute("SELECT ticket,result,result_hash FROM runtime_rag.retrieval_requests "
                                            "WHERE run_id=%s AND state='succeeded'", (run["run_id"],))).fetchall()
         for record in records:
             ticket = RetrievalTicket.model_validate(record["ticket"])
@@ -351,7 +351,7 @@ class PostgresRetrievalRepository:
         """仅在当前知识权限与全部返回证据重新核对后提供检索材料。"""
         await self.authorize_public_read(conn, actor, run, session)
         rows = await (await conn.execute(
-            "SELECT knowledge_base_id,result,result_hash FROM harness_rag.retrieval_requests "
+            "SELECT knowledge_base_id,result,result_hash FROM runtime_rag.retrieval_requests "
             "WHERE run_id=%s AND state='succeeded' ORDER BY knowledge_base_id,retrieval_id LIMIT 5",
             (run["run_id"],),
         )).fetchall()
@@ -378,7 +378,7 @@ class PostgresRetrievalRepository:
         configuration = RetrievalRelease.model_validate(manifest.profiles.as_object().get("retrieval"))
         run_actor = Principal.model_validate(run["principal"])
         rows = await (await conn.execute(
-            "SELECT * FROM harness_rag.retrieval_requests WHERE run_id=%s "
+            "SELECT * FROM runtime_rag.retrieval_requests WHERE run_id=%s "
             "ORDER BY retrieval_id LIMIT 5 FOR SHARE", (run["run_id"],),
         )).fetchall()
         if len(rows) > 4:
@@ -401,7 +401,7 @@ class PostgresRetrievalRepository:
                      and ticket.index_binding.model_snapshot == configuration.models
                      and ticket.index_binding.backend_hash == configuration.backend_hash)
             context = await (await conn.execute(
-                "SELECT * FROM harness_rag.model_contexts WHERE context_id=%s FOR SHARE", (row["retrieval_id"],),
+                "SELECT * FROM runtime_rag.model_contexts WHERE context_id=%s FOR SHARE", (row["retrieval_id"],),
             )).fetchone()
             calls: list[RetrievalModelCallEvidence] = []
             context_scope = None
@@ -424,7 +424,7 @@ class PostgresRetrievalRepository:
                     "result->>'call_id' AS result_call_id,result->>'attempt_id' AS result_attempt_id,"
                     "result->>'request_fingerprint' AS result_fingerprint,result->>'task_type' AS result_task_type,"
                     "result->'usage' AS usage,failure->>'dispatch_status' AS dispatch_status,"
-                    "failure->>'billing_status' AS billing_status FROM harness_rag.model_calls "
+                    "failure->>'billing_status' AS billing_status FROM runtime_rag.model_calls "
                     "WHERE context_id=%s ORDER BY call_id LIMIT 129 FOR SHARE", (row["retrieval_id"],),
                 )).fetchall()
                 if len(raw_calls) > 128:

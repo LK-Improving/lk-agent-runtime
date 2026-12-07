@@ -28,10 +28,10 @@ class PostgresArtifacts:
 
     async def _source(self, conn: Connection, run_id: str, receipt: ToolReceipt) -> bool:
         row = await self.execution._one(conn, """
-            SELECT receipt,tool_name FROM harness.read_operations
+            SELECT receipt,tool_name FROM runtime.read_operations
             WHERE run_id=%s AND operation_id=%s AND state='succeeded'
             UNION ALL
-            SELECT receipt,tool->>'name' FROM harness.operations
+            SELECT receipt,tool->>'name' FROM runtime.operations
             WHERE run_id=%s AND operation_id=%s AND state='succeeded' AND output_error IS NULL
             """, (run_id, receipt.operation_id, run_id, receipt.operation_id))
         if canonical_hash(row["receipt"]) != canonical_hash(receipt.model_dump(mode="json")):
@@ -40,14 +40,14 @@ class PostgresArtifacts:
 
     async def _authorized(self, conn: Connection, actor: Principal, session_id: str,
                           request: ArtifactRead) -> Row:
-        row = await self.execution._one(conn, "SELECT * FROM harness.artifacts WHERE artifact_ref=%s AND session_id=%s",
+        row = await self.execution._one(conn, "SELECT * FROM runtime.artifacts WHERE artifact_ref=%s AND session_id=%s",
                                         (request.artifact_ref, session_id))
         source, session = await self.execution._authorized_run(conn, actor, row["run_id"], lock=True)
         if source["session_id"] != session_id:
             raise RuntimeFault("ARTIFACT_SOURCE_SESSION_MISMATCH", 403)
         # 先session→run再artifact；读页与删除意图共享锁序，并重读锁前可能变化的撤权。
         row = await self.execution._one(
-            conn, "SELECT * FROM harness.artifacts WHERE artifact_ref=%s AND session_id=%s FOR UPDATE",
+            conn, "SELECT * FROM runtime.artifacts WHERE artifact_ref=%s AND session_id=%s FOR UPDATE",
             (request.artifact_ref, session_id),
         )
         await self.execution._authorize_public_resource(conn, actor, source, session)
@@ -59,10 +59,10 @@ class PostgresArtifacts:
         if not readable["valid"]:
             raise RuntimeFault("ARTIFACT_EXPIRED", 410)
         proof = await self.execution._one(conn, """
-            SELECT receipt FROM harness.read_operations
+            SELECT receipt FROM runtime.read_operations
             WHERE run_id=%s AND operation_id=%s AND state='succeeded'
             UNION ALL
-            SELECT receipt FROM harness.operations
+            SELECT receipt FROM runtime.operations
             WHERE run_id=%s AND operation_id=%s AND state='succeeded' AND output_error IS NULL
             """, (row["run_id"], row["operation_id"], row["run_id"], row["operation_id"]))
         if canonical_hash(proof["receipt"]) != row["receipt_hash"]:
@@ -118,7 +118,7 @@ class PostgresArtifacts:
                 raise RuntimeFault("ARTIFACT_TOO_LARGE", 422)
             if not any(binding.name == "read_artifact" and binding.version == "1" for binding in manifest.spec.allowed_tools):
                 raise RuntimeFault("ARTIFACT_READBACK_NOT_ALLOWED", 403)
-            old = await (await conn.execute("SELECT * FROM harness.artifacts WHERE run_id=%s AND operation_id=%s",
+            old = await (await conn.execute("SELECT * FROM runtime.artifacts WHERE run_id=%s AND operation_id=%s",
                                            (run.run_id, receipt.operation_id))).fetchone()
             receipt_hash = canonical_hash(receipt.model_dump(mode="json"))
             if old is not None:
@@ -128,11 +128,11 @@ class PostgresArtifacts:
                 row = await self._authorized(conn, run.principal, run.session_id, request)
             else:
                 # authorize_extension已按session→run加锁；容量与唯一来源在同一事务中串行检查。
-                used = await self.execution._one(conn, "SELECT coalesce(sum(total_bytes),0) AS used FROM harness.artifacts WHERE run_id=%s", (run.run_id,))
+                used = await self.execution._one(conn, "SELECT coalesce(sum(total_bytes),0) AS used FROM runtime.artifacts WHERE run_id=%s", (run.run_id,))
                 if used["used"] + len(text.encode("utf-8")) > self.profile.max_run_bytes:
                     raise RuntimeFault("ARTIFACT_RUN_CAPACITY", 429)
                 request = ArtifactRead(artifact_ref="artifact-" + uuid4().hex, limit=self.profile.projection_chars)
-                row = await self.execution._one(conn, """INSERT INTO harness.artifacts
+                row = await self.execution._one(conn, """INSERT INTO runtime.artifacts
                     (artifact_ref,run_id,session_id,operation_id,receipt_hash,media_type,body,content_hash,total_chars,total_bytes,expires_at)
                     VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+%s*interval '1 second') RETURNING *""",
                     (request.artifact_ref, run.run_id, run.session_id, receipt.operation_id, receipt_hash, media_type,
@@ -152,8 +152,8 @@ class PostgresArtifacts:
     async def authorize_context(self, run: ClaimedRun, owner: str) -> None:
         async with self.execution._transaction() as conn:
             await self.execution.authorize_extension_in_transaction(conn, run.principal, owner, run.run_id)
-            rows = await (await conn.execute("SELECT artifact_ref FROM harness.artifacts WHERE run_id=%s", (run.run_id,))).fetchall()
-            pages = await (await conn.execute("SELECT receipt FROM harness.read_operations WHERE run_id=%s AND tool_name='read_artifact' AND state='succeeded'", (run.run_id,))).fetchall()
+            rows = await (await conn.execute("SELECT artifact_ref FROM runtime.artifacts WHERE run_id=%s", (run.run_id,))).fetchall()
+            pages = await (await conn.execute("SELECT receipt FROM runtime.read_operations WHERE run_id=%s AND tool_name='read_artifact' AND state='succeeded'", (run.run_id,))).fetchall()
             refs = {row["artifact_ref"] for row in rows}
             for page in pages:
                 refs.add(ArtifactPage.model_validate(page["receipt"]["data"]).artifact_ref)
@@ -178,8 +178,8 @@ class PostgresArtifacts:
             if not isinstance(operation_id, str):
                 raise RuntimeFault("CONTEXT_TOOL_RECEIPT_REQUIRED", 422)
             proof = await self.execution._one(conn, """
-                SELECT run_id,tool_name,receipt FROM harness.read_operations WHERE operation_id=%s AND state='succeeded'
-                UNION ALL SELECT run_id,tool->>'name',receipt FROM harness.operations
+                SELECT run_id,tool_name,receipt FROM runtime.read_operations WHERE operation_id=%s AND state='succeeded'
+                UNION ALL SELECT run_id,tool->>'name',receipt FROM runtime.operations
                 WHERE operation_id=%s AND state='succeeded' AND output_error IS NULL
                 """, (operation_id, operation_id))
             source, session = await self.execution._authorized_run(conn, actor, proof["run_id"], lock=True)
@@ -197,7 +197,7 @@ class PostgresArtifacts:
                 if self._page(row, request) != page:
                     raise RuntimeFault("ARTIFACT_PAGE_CHANGED", 409)
             elif len(text) > self.profile.projection_chars or len(text.encode("utf-8")) > self.profile.page_bytes:
-                ref = await self.execution._one(conn, "SELECT artifact_ref FROM harness.artifacts WHERE run_id=%s AND operation_id=%s",
+                ref = await self.execution._one(conn, "SELECT artifact_ref FROM runtime.artifacts WHERE run_id=%s AND operation_id=%s",
                                                 (proof["run_id"], operation_id))
                 request = ArtifactRead(artifact_ref=ref["artifact_ref"], limit=self.profile.projection_chars)
                 row = await self._authorized(conn, actor, session_id, request)
@@ -210,8 +210,8 @@ class PostgresArtifacts:
         async with self.execution._transaction() as conn:
             await self.execution.authorize_extension_in_transaction(conn, run.principal, owner, run.run_id)
             if source_run_id is not None and source_run_id != run.run_id:
-                await self.execution._one(conn, """SELECT t.run_id FROM harness.turns t
-                    JOIN harness.runs r USING(run_id) JOIN harness.commits c USING(run_id)
+                await self.execution._one(conn, """SELECT t.run_id FROM runtime.turns t
+                    JOIN runtime.runs r USING(run_id) JOIN runtime.commits c USING(run_id)
                     WHERE t.run_id=%s AND t.session_id=%s AND r.status='succeeded'""",
                     (source_run_id, run.session_id))
             return await self.project_stored_messages(conn, run.principal, run.session_id, messages,

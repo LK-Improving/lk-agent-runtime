@@ -21,7 +21,7 @@ class ManagedTraceFiles:
         self.root = self.project / ".runtime" / "traces"
 
     def _path(self, thread_id: str) -> Path:
-        if not re.fullmatch(r"harness-[a-f0-9]{64}", thread_id):
+        if not re.fullmatch(r"runtime-[a-f0-9]{64}", thread_id):
             raise RuntimeFault("CLEANUP_THREAD_INVALID", 422)
         if (self.project / ".runtime").is_symlink() or self.root.is_symlink():
             raise RuntimeFault("TRACE_CLEANUP_PATH_UNSAFE", 409)
@@ -75,7 +75,7 @@ class OfficialCheckpointCopies:
             raise RuntimeFault("CLEANUP_TARGET_INVALID", 422)
         validated: list[str] = []
         for thread in threads:
-            if not isinstance(thread, str) or not re.fullmatch(r"harness-[a-f0-9]{64}", thread):
+            if not isinstance(thread, str) or not re.fullmatch(r"runtime-[a-f0-9]{64}", thread):
                 raise RuntimeFault("CLEANUP_TARGET_INVALID", 422)
             validated.append(thread)
         if target.as_object().get("kind") not in {"session", "trace"}:
@@ -98,7 +98,7 @@ class OfficialCheckpointCopies:
             # alist空不等于没有孤立blob/write；只读核对锁定版本的官方三张表。
             async with self.uow.transaction() as conn:
                 for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
-                    if await (await conn.execute(f"SELECT 1 FROM harness_checkpoint.{table} WHERE thread_id=ANY(%s) LIMIT 1",
+                    if await (await conn.execute(f"SELECT 1 FROM runtime_checkpoint.{table} WHERE thread_id=ANY(%s) LIMIT 1",
                                                 (list(threads),))).fetchone():
                         return False
         return True

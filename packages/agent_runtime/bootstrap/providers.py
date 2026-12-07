@@ -118,10 +118,10 @@ def _binding(
         CredentialBinding(ref="deepseek-env@1", provider_id="deepseek", env_var="DEEPSEEK_API_KEY"),
     )
     entries = list(defaults)
-    if values.get("HARNESS_MODEL_CREDENTIALS_FILE"):
+    if values.get("AGENT_RUNTIME_MODEL_CREDENTIALS_FILE"):
         entries.extend(
             CredentialBindings.model_validate(
-                _json_file(root, values["HARNESS_MODEL_CREDENTIALS_FILE"])
+                _json_file(root, values["AGENT_RUNTIME_MODEL_CREDENTIALS_FILE"])
             ).bindings
         )
     if len({entry.ref for entry in entries}) != len(entries):
@@ -160,9 +160,9 @@ def load_model_runtime(
     """显式新配置失败即阻断；未启用时保留旧Qwen字段和hash路径。"""
     try:
         values = model_values(root)
-        providers_ref = values.get("HARNESS_MODEL_PROVIDERS_FILE")
+        providers_ref = values.get("AGENT_RUNTIME_MODEL_PROVIDERS_FILE")
         execution_ref = (
-            values.get("HARNESS_EXECUTION_PROFILE_FILE")
+            values.get("AGENT_RUNTIME_EXECUTION_PROFILE_FILE")
             or "config/execution-profile.json"
         )
         # 旧执行profile保留显式外部路径语义；新提供商模式仅接受项目内配置。
@@ -187,12 +187,12 @@ def load_model_runtime(
                 try:
                     current = model_values(root)
                     current_ref = (
-                        current.get("HARNESS_EXECUTION_PROFILE_FILE")
+                        current.get("AGENT_RUNTIME_EXECUTION_PROFILE_FILE")
                         or "config/execution-profile.json"
                     )
                     actual = load_qwen_settings(root / ".env", include_retrieval=False)
                     return bool(
-                        not current.get("HARNESS_MODEL_PROVIDERS_FILE")
+                        not current.get("AGENT_RUNTIME_MODEL_PROVIDERS_FILE")
                         and current_ref == execution_ref
                         and JsonSnapshot.capture(
                             _json_file(root, execution_ref, project_only=False)
@@ -207,7 +207,7 @@ def load_model_runtime(
 
             return ModelRuntime(legacy_profile, QwenClient(settings), None, legacy_ready)
         configuration = ModelProviderConfiguration.model_validate(_json_file(root, providers_ref))
-        evidence_ref = values.get("HARNESS_MODEL_EVIDENCE_FILE")
+        evidence_ref = values.get("AGENT_RUNTIME_MODEL_EVIDENCE_FILE")
         if not evidence_ref:
             raise ModelConfigurationError("MODEL_EVIDENCE_FILE_REQUIRED")
         bundle = EvidenceBundle.model_validate(_json_file(root, evidence_ref))
@@ -241,12 +241,12 @@ def load_model_runtime(
         def credential() -> SecretStr:
             current = model_values(root)
             if (
-                current.get("HARNESS_MODEL_PROVIDERS_FILE") != providers_ref
-                or current.get("HARNESS_MODEL_EVIDENCE_FILE") != evidence_ref
+                current.get("AGENT_RUNTIME_MODEL_PROVIDERS_FILE") != providers_ref
+                or current.get("AGENT_RUNTIME_MODEL_EVIDENCE_FILE") != evidence_ref
             ):
                 raise ModelConfigurationError("MODEL_CONFIGURATION_CHANGED")
             current_execution_ref = (
-                current.get("HARNESS_EXECUTION_PROFILE_FILE")
+                current.get("AGENT_RUNTIME_EXECUTION_PROFILE_FILE")
                 or "config/execution-profile.json"
             )
             if (
