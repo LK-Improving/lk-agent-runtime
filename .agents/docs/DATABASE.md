@@ -1,12 +1,13 @@
 # lk-agent-runtime 数据库与迁移文档
 
-> 事实来源：`deploy/compose.core.yaml`、`migrations/0001_core.sql`、`migrations/rag/0001_rag.sql`、`packages/agent_runtime/bootstrap/migrate.py`、`packages/agent_runtime/bootstrap/migrate_retrieval.py`、`packages/agent_runtime/bootstrap/checkpoints.py`。
+> 事实来源：`docker-compose.yml`、`migrations/0001_core.sql`、`migrations/rag/0001_rag.sql`、`packages/agent_runtime/bootstrap/migrate.py`、`packages/agent_runtime/bootstrap/migrate_retrieval.py`、`packages/agent_runtime/bootstrap/checkpoints.py`。
 
 ## 1. 数据库实例与连接
 
 - **引擎**：PostgreSQL 17。
-- **本地开发容器**：`deploy/compose.core.yaml`（项目名 `agent-runtime-core`，数据库/用户均为 `agent_runtime`，监听 `127.0.0.1:15435`，密码取自 `.env` 中的 `AGENT_RUNTIME_CORE_PG_PASSWORD`）。
-- **应用连接配置**：统一读取 `AGENT_RUNTIME_DATABASE_DSN`（见 `.env.example`）；不会自动回退到测试 DSN，也不会由 Compose 密码自动拼接。
+- **本地开发容器**：`docker-compose.yml`（项目名 `agent-runtime-core`，数据库/用户均为 `agent_runtime`，监听 `127.0.0.1:15435`，密码取自 `.env` 中的 `AGENT_RUNTIME_CORE_PG_PASSWORD`）。
+- **完整本地 Compose**：根目录执行 `docker compose up -d`。迁移、API、Worker 都使用容器内地址 `postgres:5432`，并通过 libpq 的 `PGPASSWORD` 接收同一密码，无需在 `.env` 中重复写连接串或编码密码。项目名和卷名不变，可复用之前创建的 `agent-runtime-core_core_postgres` 数据卷。
+- **宿主机手动启动**：在 `.env` 中填写 `AGENT_RUNTIME_DATABASE_DSN`，连接本地专用数据库（使用容器时连接 `127.0.0.1:15435`）；不会自动回退到测试 DSN。
 
 ## 2. Schema 划分
 
@@ -37,7 +38,7 @@
 
 ## 5. 变更与迁移约束
 
-- API 与 Worker 启动时禁止自动执行迁移或 `AsyncPostgresSaver.setup()`；所有 Schema 初始化必须通过 `AGENTS.md`「常用命令」中的独立 CLI 显式运行。
+- API 与 Worker 不执行迁移或 `AsyncPostgresSaver.setup()`。完整本地 Compose 先等待数据库就绪，再由一次性 `migrate` 服务依次调用核心迁移和 Checkpoint CLI；任一步失败都不启动依赖它的应用服务。只启动数据库可运行 `docker compose up -d postgres`，此时由操作者显式调用 CLI；可选检索迁移不在核心 Compose 启动流程中。
 - 存量旧库升级：`migrate.py`、`migrate_retrieval.py` 与 `checkpoints.py` 在目标 `runtime*` Schema 尚不存在且检测到旧版 `harness*` Schema 时，会在事务锁内自动执行 `ALTER SCHEMA ... RENAME TO ...`、重建触发器函数体中的 Schema 引用，并迁移 `runtime_checkpoint` 中的 `thread_id`（`harness-` -> `runtime-`）；若新旧 Schema 同时存在则快速失败阻断。
 - `migrate.py` 与 `migrate_retrieval.py` 会严格校验 `schema_versions` 列表；新增迁移文件时需同步更新对应 CLI 中的版本元组与允许版本校验。
 - 业务表与 `runtime_checkpoint` 分属不同组件，修改状态提交或恢复逻辑时不得假设二者在单事务内原子一致。

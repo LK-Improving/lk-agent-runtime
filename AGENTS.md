@@ -3,13 +3,14 @@
 ## 项目事实
 
 - 技术栈：Python 3.13（`>=3.13,<3.14`，`uv` + `hatchling`）、FastAPI、Pydantic v2、LangGraph、PostgreSQL 17；可选 RAG（`pymilvus`）、Langfuse。
-- 入口与主要目录：`apps/api` 与 `apps/worker`（薄入口）、`packages/agent_runtime/`（底座核心）、`domains/`（业务扩展隔离区：`assistant`、`knowledge`、`ticket_demo`）、`config/`、`migrations/`、`deploy/`、`tests/`。
+- 入口与主要目录：`apps/api` 与 `apps/worker`（薄入口）、`packages/agent_runtime/`（底座核心）、`domains/`（业务扩展隔离区：`assistant`、`knowledge`、`ticket_demo`）、`config/`、`migrations/`、`tests/`；容器编排和镜像构建使用根目录的 `docker-compose.yml` 与 `Dockerfile`。
 - 架构与契约事实源：`.agents/repowiki.md`、`.agents/docs/API.md`、`.agents/docs/DATABASE.md`。
 
 ## 常用命令
 
 - 安装依赖：`uv sync --group dev`（启用 RAG 时追加 `--extra rag`）
-- 启动本地 PostgreSQL：`docker compose -f deploy/compose.core.yaml up -d`
+- 一键启动本地核心服务：`docker compose up -d`（使用独立迁移服务；前置配置见 README）
+- 仅启动本地 PostgreSQL：`docker compose up -d postgres`
 - 显式初始化数据库：`uv run python -m agent_runtime.bootstrap.migrate` 与 `uv run python -m agent_runtime.bootstrap.checkpoints`（可选 RAG：`uv run python -m agent_runtime.bootstrap.migrate_retrieval`）
 - 本地启动服务：`uv run python -m apps.api`、`uv run python -m apps.worker`
 - 测试：`uv run pytest -m "not integration and not rag"`（真实 PG 集成测试需设置专用隔离库 `AGENT_RUNTIME_DUAL_BUSINESS_TEST_DSN` 后运行 `uv run pytest -m integration`）

@@ -1,0 +1,69 @@
+name: agent-runtime-core
+
+x-runtime: &runtime
+  image: ${COMPOSE_PROJECT_NAME}-runtime:dev
+  pull_policy: never
+  volumes:
+    - .:/workspace:ro
+  environment: &runtime-env
+    AGENT_RUNTIME_DATABASE_DSN: postgresql://agent_runtime@postgres:5432/agent_runtime
+    PGPASSWORD: ${AGENT_RUNTIME_CORE_PG_PASSWORD:?请在本地.env填写独立核心库密码}
+    AGENT_RUNTIME_DEV_IDENTITY_FILE: ${AGENT_RUNTIME_DEV_IDENTITY_FILE:-.runtime/development-identities.json}
+    AGENT_RUNTIME_RAG_ENABLED: "false"
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: agent_runtime
+      POSTGRES_USER: agent_runtime
+      POSTGRES_PASSWORD: ${AGENT_RUNTIME_CORE_PG_PASSWORD:?请在本地.env填写独立核心库密码}
+    ports:
+      - "127.0.0.1:15435:5432"
+    volumes:
+      - core_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 512m
+
+  migrate:
+    <<: *runtime
+    pull_policy: build
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - sh
+      - -ec
+      - python -m agent_runtime.bootstrap.migrate && python -m agent_runtime.bootstrap.checkpoints
+
+  api:
+    <<: *runtime
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *runtime-env
+      AGENT_RUNTIME_API_HOST: 0.0.0.0
+    command: ["python", "-m", "apps.api"]
+    ports:
+      - "127.0.0.1:18080:18080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:18080/api/health/ready', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  worker:
+    <<: *runtime
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: ["python", "-m", "apps.worker"]
+
+volumes:
+  core_postgres:

@@ -9,7 +9,8 @@
 - **API 进程（`apps/api`）**：FastAPI + Uvicorn（`127.0.0.1:18080`），通过 `bootstrap/shared.py`（`build_api_assembly`）装配共享存储、鉴权、发布与版本校验，负责限流准入、请求去重、创建会话/运行、人工审批、结果核对、产物分页读回与 SSE 事件回放；不创建也不执行 LangGraph。
 - **Worker 进程（`apps/worker`）**：通过 `bootstrap/execution.py`（`build_worker_assembly`）按 `AGENT_RUNTIME_AGENT_PROFILES`（或兼容单值 `AGENT_RUNTIME_AGENT_PROFILE`）与 `AGENT_RUNTIME_PLUGIN_MODULES` 逐 Agent 装配独立执行引擎并注册到 `AgentRegistry`；领取 PostgreSQL 中的 `queued` run 后按 `agent_id` 隔离路由，管理状态提交、写操作回执与异常恢复；单进程默认并发槽位为 `1`（可通过 `AGENT_RUNTIME_WORKER_MAX_CONCURRENT_RUNS` 配置 `1~64`）。
 - **业务扩展隔离区（`domains/`）**：每个业务 Agent 独立成目录（当前包含 `assistant`、`knowledge`、`ticket_demo`），通过 `AgentPlugin` 挂载专属配置、提示词、工具、守卫与校验器，无需修改底座核心代码。
-- **外部依赖**：PostgreSQL 17（必选，见 `deploy/compose.core.yaml`）；Milvus、DashScope、DeepSeek、Langfuse 均为显式按需启用，未配置时不自动连接或探针。
+- **外部依赖**：PostgreSQL 17（必选）；Milvus、DashScope、DeepSeek、Langfuse 均需显式配置，未配置时不自动发起请求或探测。
+- **本地编排**：根目录 `docker-compose.yml` 管理 PostgreSQL、`migrate`、API 和 Worker。独立 `migrate` 服务在数据库就绪后调用核心迁移和 Checkpoint CLI，成功后启动两个应用服务。宿主机仅绑定 `127.0.0.1:18080` 和 `127.0.0.1:15435`。
 
 ## 2. 源码分层
 
@@ -46,7 +47,8 @@ tests/ (单元、装配、双业务端到端与真实 PostgreSQL 集成回归)
 | 知识与 RAG | `packages/agent_runtime/ingestion/`、`retrieval/`、`knowledge/` | 可选文档解析入库、索引快照构建、检索流水线与知识问答校验 |
 | 评测与观测 | `packages/agent_runtime/evaluation/`、`providers/` | 离线/在线评测、Judge、版本门禁、多模型提供商解析 |
 | 基础设施适配 | `packages/agent_runtime/adapters/` | PostgreSQL 持久化（`adapters/postgres/` 及各域 `*_postgres.py`）、Milvus、DashScope/OpenAI 兼容 HTTP、JWT/开发鉴权、Langfuse |
-| 配置与迁移 | `config/`、`migrations/`、`deploy/` | Agent Profile（`assistant.json`、`knowledge.json`、`ticket_demo.json`）、Prompt 模板、执行 Profile、SQL 迁移与本地 Postgres Compose |
+| 配置与迁移 | `config/`、`migrations/` | Agent Profile、提示词模板、执行配置与 SQL 迁移 |
+| 本地容器 | `docker-compose.yml`、`Dockerfile` | 本地服务编排与共享运行时镜像构建 |
 | 自动化测试 | `tests/` | 契约、API 鉴权/SSE、插件装配、Worker 提交、双业务端到端及真实 PostgreSQL 集成测试（`pytest`，共 7 个测试模块） |
 
 ## 4. 数据、接口与鉴权
