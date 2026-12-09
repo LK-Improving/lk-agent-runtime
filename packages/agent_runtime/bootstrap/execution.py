@@ -25,6 +25,7 @@ from agent_runtime.runtime.extensions import ExtensionChain
 from agent_runtime.runtime.models import GovernedModelGateway
 from agent_runtime.runtime.registry import AgentBundle, AgentRegistry
 from agent_runtime.tools.reads import ReadCoordinator
+from agent_runtime.tools.user_memory import UserMemoryCoordinator
 from agent_runtime.tools.writes import WriteCoordinator
 
 if TYPE_CHECKING:
@@ -149,6 +150,19 @@ class WorkerExecutionAssembly:
             release_guard=self.shared.assert_compatible,
             context_authority=self.authorize_model_context,
         )
+        agent_user_memory = self.shared.user_memory if record.user_memory_enabled else None
+        if record.user_memory_enabled and agent_user_memory is None:
+            raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
+        agent_user_memory_coordinator: UserMemoryCoordinator | None = (
+            UserMemoryCoordinator(
+                agent_user_memory,
+                record.user_memory_entries,
+                extensions=agent_extensions,
+                task_guard=task_guard,
+            )
+            if agent_user_memory is not None and record.user_memory_entries
+            else None
+        )
         context_pipeline = ContextPipeline(
             PostgresContextSource(self.store),
             self.shared.artifacts,
@@ -157,6 +171,7 @@ class WorkerExecutionAssembly:
             record.context_profile,
             self.shared.summary_prompt,
             self.summary_store,
+            user_memory=agent_user_memory,
         )
         gateway.context_builder = context_pipeline
         self.context_pipelines[agent_id] = context_pipeline
@@ -191,6 +206,7 @@ class WorkerExecutionAssembly:
             prepare_context=knowledge_context.prepare if knowledge_context else None,
             authorize_context=self.authorize_model_context,
             artifact_projector=self.shared.artifacts,
+            user_memory=agent_user_memory_coordinator,
         )
         self.engines[agent_id] = engine
         self.registry.register(

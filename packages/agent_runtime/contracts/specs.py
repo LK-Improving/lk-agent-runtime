@@ -35,6 +35,7 @@ class Effect(StrEnum):
     PURE = "pure"
     READ = "read"
     WRITE = "write"
+    PROPOSE = "propose"
 
 
 class RetryPolicy(Contract):

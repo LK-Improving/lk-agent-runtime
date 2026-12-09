@@ -38,12 +38,12 @@ tests/ (单元、装配、双业务端到端与真实 PostgreSQL 集成回归)
 | --- | --- | --- |
 | API 入口 | `apps/api/__main__.py` | 启动 Uvicorn，加载 `agent_runtime.bootstrap.server:application` 与 `postgres_loop` |
 | Worker 入口 | `apps/worker/__main__.py` | 启动执行 Worker（`agent_runtime.bootstrap.worker:main`） |
-| 组合根与 CLI | `packages/agent_runtime/bootstrap/` | 装配门面（`assembly.py`）、共享装配（`shared.py`、`versioning.py`）、Worker 执行装配（`execution.py`）、服务与鉴权（`server.py`、`api.py`、`auth.py`）及显式 CLI：`migrate`、`migrate_retrieval`、`checkpoints`、`control`、`evaluate`、`indexing`、`ingestion`、`knowledge_lifecycle`、`retention`、`worker` |
+| 组合根与 CLI | `packages/agent_runtime/bootstrap/` | 装配门面（`assembly.py`）、共享装配（`shared.py`、`versioning.py`）、Worker 执行装配（`execution.py`）、服务与鉴权（`server.py`、`api.py`、`auth.py`）及显式 CLI：`migrate`、`migrate_retrieval`、`migrate_user_memory`、`checkpoints`、`control`、`evaluate`、`indexing`、`ingestion`、`knowledge_lifecycle`、`retention`、`worker` |
 | 业务扩展区 | `domains/` | 各独立业务 Agent 插件包（`assistant/`、`knowledge/`、`ticket_demo/`），提供 `AgentPlugin` 与业务读写工具 |
 | 契约与端口 | `packages/agent_runtime/contracts/` | 冻结的 Pydantic `Contract` 模型、`AgentPlugin` 纯契约、错误类型（`RuntimeFault`）与存储/执行端口定义 |
 | 核心运行态 | `packages/agent_runtime/runtime/` | Worker 调度、多 Agent 注册表（`registry.py`）、插件加载（`plugins.py`）、事件投影、扩展点、模型与发布管理 |
-| 图与工具 | `packages/agent_runtime/graphs/`、`tools/` | LangGraph Agent 循环、只读/写入工具执行、MCP 与产物读写 |
-| 上下文与记忆 | `packages/agent_runtime/context/` | 上下文裁剪、投影、摘要与产物保留策略 |
+| 图与工具 | `packages/agent_runtime/graphs/`、`tools/` | LangGraph Agent 循环、只读/写入/用户记忆提议（`Effect.PROPOSE`）工具执行、MCP 与产物读写 |
+| 上下文与记忆 | `packages/agent_runtime/context/` | 上下文裁剪、投影、摘要、记忆边界（默认 `session-only@1`，可选 `user-memory@1`）与产物保留策略 |
 | 知识与 RAG | `packages/agent_runtime/ingestion/`、`retrieval/`、`knowledge/` | 可选文档解析入库、索引快照构建、检索流水线与知识问答校验 |
 | 评测与观测 | `packages/agent_runtime/evaluation/`、`providers/` | 离线/在线评测、Judge、版本门禁、多模型提供商解析 |
 | 基础设施适配 | `packages/agent_runtime/adapters/` | PostgreSQL 持久化（`adapters/postgres/` 及各域 `*_postgres.py`）、Milvus、DashScope/OpenAI 兼容 HTTP、JWT/开发鉴权、Langfuse |
@@ -54,7 +54,7 @@ tests/ (单元、装配、双业务端到端与真实 PostgreSQL 集成回归)
 ## 4. 数据、接口与鉴权
 
 - **HTTP / SSE 接口**：全部端点、错误结构与 SSE 协议详见 `.agents/docs/API.md`。
-- **数据库与迁移**：PostgreSQL 三套独立 Schema（`runtime`、`runtime_rag`、`runtime_checkpoint`）与显式迁移约定详见 `.agents/docs/DATABASE.md`。
+- **数据库与迁移**：PostgreSQL 四套独立 Schema（必选 `runtime`、`runtime_checkpoint`，可选 `runtime_rag`、`runtime_user_memory`）与显式迁移约定详见 `.agents/docs/DATABASE.md`。
 - **鉴权模式**：由 `AGENT_RUNTIME_AUTH_MODE` 控制（见 `packages/agent_runtime/bootstrap/auth.py`）：
   - `development`：读取 `AGENT_RUNTIME_DEV_IDENTITY_FILE` 本地 JSON 映射，支持运行时动态复查（`LiveDevelopmentAuthenticator`）。
   - `jwt`：生产模式（`AGENT_RUNTIME_ENVIRONMENT=production` 配合使用），基于 `AGENT_RUNTIME_JWT_SECRET` 进行 HS256 验签，支持可选 `iss`/`aud` 校验。
@@ -64,7 +64,7 @@ tests/ (单元、装配、双业务端到端与真实 PostgreSQL 集成回归)
 - **API 与 Worker 解耦**：API 将 run 写入 PostgreSQL，Worker 异步领取并执行；事件持久化到 `runtime.events`，API 通过 `GET /api/v1/runs/{run_id}/events` 以 SSE 流式回放。
 - **SSE 安全与租约**：支持 `Last-Event-ID` 断点续传，每批与每条事件发送前都会复查鉴权与 SSE 连接租约；断线时使用 `anyio.CancelScope(shield=True)` 限时释放连接名额。
 - **Checkpoint 隔离**：LangGraph `AsyncPostgresSaver` 固定使用独立 Schema `runtime_checkpoint`，与业务表 `runtime` 分离，不共享跨组件事务。
-- **可选第三方服务**：RAG（`AGENT_RUNTIME_RAG_ENABLED` + Milvus + 检索模型配置）、多模型提供商（DashScope/DeepSeek）、Langfuse 观测均为显式开启，未提供可信能力证据或密钥时不会自动发起外部请求。
+- **可选第三方与可选能力边界**：RAG（`AGENT_RUNTIME_RAG_ENABLED` + Milvus + 检索模型配置）、用户长期记忆（`AGENT_RUNTIME_USER_MEMORY_ENABLED` 默认关闭，配合发布级 `memory_profile_ref=user-memory@1` 与独立迁移 `migrate_user_memory` 启用，不进入 `/api/health/ready`）、多模型提供商（DashScope/DeepSeek）、Langfuse 观测均为显式开启，未配置或未启用时不自动发起外部请求或探测。
 
 ## 6. 已知风险与待确认
 

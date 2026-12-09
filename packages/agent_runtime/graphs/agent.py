@@ -28,6 +28,7 @@ from agent_runtime.runtime.extensions import ExtensionChain
 from agent_runtime.runtime.models import GovernedModelGateway
 from agent_runtime.runtime.releases import InstalledReleases
 from agent_runtime.tools.reads import ReadCoordinator, RegisteredRead
+from agent_runtime.tools.user_memory import RegisteredMemoryProposal, UserMemoryCoordinator
 from agent_runtime.tools.writes import RegisteredWrite, WriteCoordinator
 
 
@@ -66,6 +67,7 @@ class AgentEngine:
         prepare_context: Callable[[ClaimedRun, str], Awaitable[list[Any]]] | None = None,
         authorize_context: Callable[[ClaimedRun, str], Awaitable[None]] | None = None,
         artifact_projector: ArtifactProjector | None = None,
+        user_memory: UserMemoryCoordinator | None = None,
     ) -> None:
         self.ledger, self.gateway, self.reads, self.writes = ledger, gateway, reads, writes
         self.checkpointer, self.owner, self.validate = (
@@ -83,6 +85,7 @@ class AgentEngine:
         self.release_guard = release_guard
         self.prepare_context, self.authorize_context = prepare_context, authorize_context
         self.artifact_projector = artifact_projector
+        self.user_memory = user_memory
 
     def observed_manifest_hash(self, release: Any) -> str:
         installed = self.releases.require(release)
@@ -122,7 +125,11 @@ class AgentEngine:
         async def forbidden(**kwargs: Any) -> str:
             raise RuntimeFault("TOOL_DISPATCH_BYPASS")
 
-        catalog: dict[str, RegisteredRead | RegisteredWrite] = dict(self.reads.entries)
+        catalog: dict[str, RegisteredRead | RegisteredWrite | RegisteredMemoryProposal] = dict(
+            self.reads.entries
+        )
+        if self.user_memory is not None:
+            catalog.update(self.user_memory.entries)
         if self.writes:
             for binding in run.manifest.spec.allowed_tools:
                 if binding.name not in catalog:
@@ -154,6 +161,10 @@ class AgentEngine:
             # 统一准备器在扩展前后分别检查Schema、授权和领域目标。
             if call["name"] in self.reads.entries:
                 receipt = await self.reads.execute(
+                    run, self.owner, call["name"], logical, call["args"], task_guard=self.task_guard
+                )
+            elif self.user_memory is not None and call["name"] in self.user_memory.entries:
+                receipt = await self.user_memory.execute(
                     run, self.owner, call["name"], logical, call["args"], task_guard=self.task_guard
                 )
             else:

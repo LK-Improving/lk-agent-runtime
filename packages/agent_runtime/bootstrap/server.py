@@ -19,6 +19,7 @@ class ServerSettings(Contract):
     agent_profile: str = "assistant"
     agent_profiles: tuple[str, ...] = ("assistant",)
     rag_enabled: bool = False
+    user_memory_enabled: bool = False
     database_dsn: SecretStr
     environment: str = "development"
     auth_mode: str = "development"
@@ -78,6 +79,9 @@ def load_server_settings(root: Path) -> ServerSettings:
         agent_profile=selected,
         agent_profiles=profiles,
         rag_enabled=values.get("AGENT_RUNTIME_RAG_ENABLED", "false").lower() == "true",
+        user_memory_enabled=(
+            values.get("AGENT_RUNTIME_USER_MEMORY_ENABLED", "false").lower() == "true"
+        ),
         database_dsn=SecretStr(dsn),
         environment=values.get("AGENT_RUNTIME_ENVIRONMENT", "development"),
         auth_mode=auth_mode,
@@ -110,6 +114,7 @@ def application() -> FastAPI:
             settings.activation_directory,
             assembly.observe_execution_version,
             auth.current,
+            user_memory_enabled=settings.user_memory_enabled,
         )
     return create_app(
         assembly.store,
@@ -122,4 +127,6 @@ def application() -> FastAPI:
         retention=assembly.retention,
         activate=activation.activate if activation else None,
         close_observations=observations.aclose if observations else None,
+        user_memory=assembly.user_memory,
+        require_optional_schema=assembly.require_optional_schema,
     )

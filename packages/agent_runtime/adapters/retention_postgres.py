@@ -344,3 +344,32 @@ class PostgresRetention:
                 body=NULL,purged_at=clock_timestamp() WHERE session_id=%s AND purged_at IS NULL"""
                 + (" AND artifact_ref=%s" if kind == "artifact" else ""),
                 (session["session_id"], request.artifact_ref) if kind == "artifact" else (session["session_id"],))
+            if kind == "session":
+                proposals_tbl = await (
+                    await conn.execute(
+                        "SELECT to_regclass('runtime_user_memory.user_memory_proposals') AS reg"
+                    )
+                ).fetchone()
+                if proposals_tbl is not None and proposals_tbl["reg"] is not None:
+                    await conn.execute(
+                        """UPDATE runtime_user_memory.user_memory_proposals
+                           SET text=NULL,
+                               state=CASE WHEN state='pending' THEN 'expired' ELSE state END,
+                               decided_at=CASE WHEN state='pending'
+                                   THEN coalesce(decided_at,clock_timestamp()) ELSE decided_at END,
+                               purged_at=coalesce(purged_at,clock_timestamp())
+                           WHERE session_id=%s AND (text IS NOT NULL OR purged_at IS NULL)""",
+                        (session["session_id"],),
+                    )
+                snapshots_tbl = await (
+                    await conn.execute(
+                        "SELECT to_regclass('runtime_user_memory.run_user_memory_snapshots') AS reg"
+                    )
+                ).fetchone()
+                if snapshots_tbl is not None and snapshots_tbl["reg"] is not None:
+                    await conn.execute(
+                        """UPDATE runtime_user_memory.run_user_memory_snapshots
+                           SET payload=NULL,purged_at=clock_timestamp()
+                           WHERE session_id=%s AND purged_at IS NULL""",
+                        (session["session_id"],),
+                    )

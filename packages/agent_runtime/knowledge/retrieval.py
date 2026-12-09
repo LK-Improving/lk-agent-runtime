@@ -29,6 +29,8 @@ class KnowledgeOutput(Contract):
 
 
 def require_query(run: ClaimedRun, spec: ToolSpec, args: dict[str, Any]) -> None:
+    if spec.name != "retrieve_knowledge":
+        return
     if args != {"query": run.request.message}:
         raise RuntimeFault("KNOWLEDGE_QUERY_CHANGED", 403)
     if not run.manifest.spec.knowledge_bindings or run.manifest.spec.graph_template != "rag_chat":

@@ -16,7 +16,7 @@
   - 业务/运行时错误（`RuntimeFault`）：`{"code": "<ERROR_CODE>"}`（对应状态码）。
   - 请求校验失败（`422`）：`{"code": "INVALID_REQUEST", "fields": [{"loc": [...], "type": "..."}]}`（不回显原始 `input`）。
   - 未预期异常（`503`）：`{"code": "DEPENDENCY_OR_INTERNAL_FAILURE"}`。
-  - 可选能力未安装（`503`）：`RETENTION_MANAGER_NOT_INSTALLED`、`ARTIFACT_RETENTION_NOT_INSTALLED`、`ARTIFACT_READER_NOT_INSTALLED`、`ACTIVATION_NOT_CONFIGURED`、`WRITE_CAPABILITY_NOT_INSTALLED`、`RECONCILIATION_ADAPTER_NOT_INSTALLED`。
+  - 可选能力未安装（`503`）：`RETENTION_MANAGER_NOT_INSTALLED`、`ARTIFACT_RETENTION_NOT_INSTALLED`、`ARTIFACT_READER_NOT_INSTALLED`、`ACTIVATION_NOT_CONFIGURED`、`WRITE_CAPABILITY_NOT_INSTALLED`、`RECONCILIATION_ADAPTER_NOT_INSTALLED`、`USER_MEMORY_NOT_INSTALLED`、`USER_MEMORY_SCHEMA_NOT_INSTALLED`。
 
 ## 2. 端点清单
 
@@ -62,6 +62,20 @@
 | `POST` | `/api/v1/sessions/{session_id}/cleanup-requests` | `200` | 请求体 `CleanupRequest`；创建会话清理任务 |
 | `GET` | `/api/v1/cleanup-requests/{job_id}` | `200` | 查询清理任务状态 |
 
+### 用户长期记忆（可选，`AGENT_RUNTIME_USER_MEMORY_ENABLED=true`）
+
+> 范围身份固定取自服务端 `Principal`（`tenant_id + subject_id + application_id`），请求体不得透传范围字段；未安装时以下端点均返回 `503 USER_MEMORY_NOT_INSTALLED`，全部响应设置 `Cache-Control: no-store`。
+
+| 方法 | 路径 | 成功状态 | 请求体 / 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/user-memory` | `200` | 列出当前主体的活跃条目，可选查询参数 `kind`（`constraint` / `preference`）；返回 `{"items": [...]}` |
+| `POST` | `/api/v1/user-memory` | `201` | 请求体 `CreateUserMemoryRequest`（`kind`、`text`、`item_key?`、`idempotency_key`）；配额超限返回 `422 USER_MEMORY_LIMIT_EXCEEDED`，键/幂等冲突返回 `409 USER_MEMORY_KEY_CONFLICT` / `USER_MEMORY_IDEMPOTENCY_CONFLICT` |
+| `PATCH` | `/api/v1/user-memory/{memory_id}` | `200` | 请求体 `UpdateUserMemoryRequest`（`expected_revision`、`text`）；版本冲突返回 `409 USER_MEMORY_REVISION_CONFLICT` |
+| `DELETE` | `/api/v1/user-memory/{memory_id}` | `200` | 请求体 `DeleteUserMemoryRequest`（`expected_revision`）；立即置空正文并释放 `item_key` |
+| `GET` | `/api/v1/user-memory/proposals` | `200` | 列出当前主体提议，可选查询参数 `state`、`session_id`、`run_id`；返回 `{"items": [...]}` |
+| `POST` | `/api/v1/user-memory/proposals/{proposal_id}/confirmation` | `201` | 请求体 `ConfirmMemoryProposalRequest`（`idempotency_key`）；确认提议并同事务写入活跃档案，返回 `{"proposal": ..., "item": ...}`；已关闭/过期返回 `409 USER_MEMORY_PROPOSAL_CLOSED` |
+| `POST` | `/api/v1/user-memory/proposals/{proposal_id}/rejection` | `200` | 拒绝待确认提议并置空正文；已关闭/过期返回 `409 USER_MEMORY_PROPOSAL_CLOSED` |
+
 ### 评测上下文与证据
 
 | 方法 | 路径 | 成功状态 | 请求体 / 说明 |
@@ -84,4 +98,5 @@
   event: <event_type>
   data: <JSON>
   ```
+- **用户记忆提议事件**：启用 `user-memory@1` 的发布通过 `user_memory_propose` 工具持久化待确认提议时，同事务写入并推送 `user_memory.proposed` 事件，载荷仅包含 `{"proposal_id", "kind", "item_key", "expires_at"}`（不含正文 `text`）。
 - **保活与结束**：无新事件时每秒轮询并发送 `: keepalive\n\n`；推送 `run.completed`、`run.failed`、`run.cancelled`、`run.expired` 之一，或运行已进入终态（`succeeded`、`failed`、`cancelled`、`expired`、`partial`）且无待推送事件时关闭流。

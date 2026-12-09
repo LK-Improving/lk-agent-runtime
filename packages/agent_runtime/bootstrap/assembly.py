@@ -113,6 +113,7 @@ class DevelopmentAssembly:
         self.retention = self.shared.retention
         self.artifact_retention = self.shared.artifact_retention
         self.summary_commit_profile = self.shared.summary_commit_profile
+        self.user_memory = self.shared.user_memory
         self.retrieval = self.shared.retrieval
         self.releases = self.shared.releases
         self.verifier = self.shared.verifier

@@ -6,6 +6,8 @@ import json
 from typing import Any
 from uuid import uuid4
 
+import psycopg
+
 from agent_runtime.adapters.execution_postgres import PostgresExecutionStore
 from agent_runtime.adapters.postgres.connection import Connection, Row
 from agent_runtime.context.artifacts import artifact_text, page_text
@@ -27,6 +29,29 @@ class PostgresArtifacts:
         return await asyncio.to_thread(source.current, actor) if source is not None else actor
 
     async def _source(self, conn: Connection, run_id: str, receipt: ToolReceipt) -> bool:
+        if receipt.operation_id.startswith("mem-"):
+            try:
+                prop = await self.execution._one(
+                    conn,
+                    """SELECT proposal_id, expires_at
+                       FROM runtime_user_memory.user_memory_proposals
+                       WHERE run_id = %s AND operation_id = %s""",
+                    (run_id, receipt.operation_id),
+                )
+            except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
+                raise RuntimeFault("USER_MEMORY_SCHEMA_NOT_INSTALLED", 503) from None
+            expected_data = {
+                "proposal_id": prop["proposal_id"],
+                "state": "pending",
+                "expires_at": prop["expires_at"].isoformat(),
+            }
+            if (
+                receipt.cost_status != "not_billable"
+                or receipt.external_reference != prop["proposal_id"]
+                or canonical_hash(receipt.data) != canonical_hash(expected_data)
+            ):
+                raise RuntimeFault("ARTIFACT_RECEIPT_MISMATCH", 409)
+            return False
         row = await self.execution._one(conn, """
             SELECT receipt,tool_name FROM runtime.read_operations
             WHERE run_id=%s AND operation_id=%s AND state='succeeded'
@@ -177,6 +202,36 @@ class PostgresArtifacts:
                 raise RuntimeFault("CONTEXT_TOOL_RECEIPT_REQUIRED", 422) from None
             if not isinstance(operation_id, str):
                 raise RuntimeFault("CONTEXT_TOOL_RECEIPT_REQUIRED", 422)
+            if operation_id.startswith("mem-"):
+                try:
+                    prop = await self.execution._one(
+                        conn,
+                        """SELECT run_id, proposal_id, expires_at
+                           FROM runtime_user_memory.user_memory_proposals
+                           WHERE operation_id = %s""",
+                        (operation_id,),
+                    )
+                except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
+                    raise RuntimeFault("USER_MEMORY_SCHEMA_NOT_INSTALLED", 503) from None
+                source, session = await self.execution._authorized_run(
+                    conn, actor, prop["run_id"], lock=True
+                )
+                if (
+                    source["session_id"] != session_id
+                    or prop["run_id"] != source_run_id
+                    or names.get(message["tool_call_id"]) != "user_memory_propose"
+                ):
+                    raise RuntimeFault("CONTEXT_TOOL_SOURCE_MISMATCH", 403)
+                await self.execution._authorize_public_resource(conn, actor, source, session)
+                data: Any = {
+                    "proposal_id": prop["proposal_id"],
+                    "state": "pending",
+                    "expires_at": prop["expires_at"].isoformat(),
+                }
+                message["content"] = JsonSnapshot.capture(
+                    {"operation_id": operation_id, "data": data, "status": ReceiptState.SUCCEEDED}
+                ).canonical_text
+                continue
             proof = await self.execution._one(conn, """
                 SELECT run_id,tool_name,receipt FROM runtime.read_operations WHERE operation_id=%s AND state='succeeded'
                 UNION ALL SELECT run_id,tool->>'name',receipt FROM runtime.operations

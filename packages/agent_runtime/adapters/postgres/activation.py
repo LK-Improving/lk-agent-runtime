@@ -8,10 +8,12 @@ from pathlib import Path
 from agent_runtime.adapters.evaluation_files import bounded_read, read_freeze
 from agent_runtime.adapters.postgres.evaluations import PostgresEvaluationContexts
 from agent_runtime.adapters.runtime_postgres import PostgresRuntimeStore
+from agent_runtime.context.boundary import require_memory_boundary
 from agent_runtime.contracts.activation import ActivationPolicy, ActivationRequest
 from agent_runtime.contracts.evaluation_versions import ExecutionVersion
 from agent_runtime.contracts.release import EvaluationContext, ReleaseManifest
 from agent_runtime.contracts.runtime import Principal, RuntimeFault
+from agent_runtime.contracts.user_memory import UserMemoryProfile
 from agent_runtime.evaluation.activation import verify_report
 from agent_runtime.evaluation.assets import decode
 
@@ -26,11 +28,14 @@ class PostgresReleaseActivation:
         self, store: PostgresRuntimeStore, directory: Path,
         observe: Callable[[ReleaseManifest], ExecutionVersion],
         current_identity: Callable[[Principal], Principal],
+        *,
+        user_memory_enabled: bool = False,
     ) -> None:
         self.store = store
         self.directory = directory
         self.observe = observe
         self.current_identity = current_identity
+        self.user_memory_enabled = user_memory_enabled
 
     def _resolve_directory(self, agent_id: str) -> Path:
         """多 Agent 共存时优先读取 {directory}/{agent_id}/，否则向后兼容单 Agent 平面目录。"""
@@ -74,6 +79,9 @@ class PostgresReleaseActivation:
                 or candidate.content_hash() != request.manifest_hash
             ):
                 raise RuntimeFault("ACTIVATION_CANDIDATE_MISMATCH")
+            boundary = require_memory_boundary(candidate)
+            if isinstance(boundary, UserMemoryProfile) and not self.user_memory_enabled:
+                raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
 
         # 回放和工作树取证均在数据库事务外完成。
         policy, context = await asyncio.to_thread(self._verify, actor, agent_id, request, candidate)

@@ -32,6 +32,15 @@ from agent_runtime.contracts.runtime import (
     SessionRequest,
 )
 from agent_runtime.contracts.specs import Identifier
+from agent_runtime.contracts.user_memory import (
+    ConfirmMemoryProposalRequest,
+    CreateUserMemoryRequest,
+    DeleteUserMemoryRequest,
+    MemoryKind,
+    MemoryProposalState,
+    UpdateUserMemoryRequest,
+    UserMemoryStore,
+)
 from agent_runtime.contracts.writes import (
     ApprovalDecisionRequest,
     ReconcileRequest,
@@ -86,9 +95,13 @@ def create_app(
     retention: RetentionManager | None = None,
     activate: Callable[[Principal, str, ActivationRequest], Awaitable[dict[str, str]]] | None = None,
     close_observations: Callable[[], Awaitable[None]] | None = None,
+    user_memory: UserMemoryStore | None = None,
+    require_optional_schema: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if require_optional_schema is not None:
+            await require_optional_schema()
         try:
             yield
         finally:
@@ -172,6 +185,98 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return await artifacts.read(actor, session_id, page)
 
+    @app.get("/api/v1/user-memory")
+    async def list_user_memory(
+        actor: Actor,
+        response: Response,
+        kind: MemoryKind | None = None,
+    ) -> dict[str, Any]:
+        if user_memory is None:
+            raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
+        await store.admit_read(actor)
+        response.headers["Cache-Control"] = "no-store"
+        items = await user_memory.list_active(actor, kind=kind)
+        return {"items": [item.model_dump(mode="json") for item in items]}
+
+    @app.post("/api/v1/user-memory", status_code=201)
+    async def create_user_memory(
+        body: CreateUserMemoryRequest,
+        actor: Actor,
+        response: Response,
+    ) -> Any:
+        if user_memory is None:
+            raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
+        response.headers["Cache-Control"] = "no-store"
+        return await user_memory.create(actor, body)
+
+    @app.patch("/api/v1/user-memory/{memory_id}")
+    async def update_user_memory(
+        memory_id: ResourceId,
+        body: UpdateUserMemoryRequest,
+        actor: Actor,
+        response: Response,
+    ) -> Any:
+        if user_memory is None:
+            raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
+        response.headers["Cache-Control"] = "no-store"
+        return await user_memory.update(actor, memory_id, body)
+
+    @app.delete("/api/v1/user-memory/{memory_id}")
+    async def delete_user_memory(
+        memory_id: ResourceId,
+        body: DeleteUserMemoryRequest,
+        actor: Actor,
+        response: Response,
+    ) -> Any:
+        if user_memory is None:
+            raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
+        response.headers["Cache-Control"] = "no-store"
+        return await user_memory.delete(actor, memory_id, body)
+
+    @app.get("/api/v1/user-memory/proposals")
+    async def list_user_memory_proposals(
+        actor: Actor,
+        response: Response,
+        state: MemoryProposalState | None = None,
+        session_id: Identifier | None = None,
+        run_id: Identifier | None = None,
+    ) -> dict[str, Any]:
+        if user_memory is None:
+            raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
+        await store.admit_read(actor)
+        response.headers["Cache-Control"] = "no-store"
+        proposals = await user_memory.list_proposals(
+            actor, state=state, session_id=session_id, run_id=run_id
+        )
+        return {"items": [proposal.model_dump(mode="json") for proposal in proposals]}
+
+    @app.post("/api/v1/user-memory/proposals/{proposal_id}/confirmation", status_code=201)
+    async def confirm_user_memory_proposal(
+        proposal_id: ResourceId,
+        body: ConfirmMemoryProposalRequest,
+        actor: Actor,
+        response: Response,
+    ) -> dict[str, Any]:
+        if user_memory is None:
+            raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
+        response.headers["Cache-Control"] = "no-store"
+        proposal, item = await user_memory.confirm(actor, proposal_id, body)
+        return {
+            "proposal": proposal.model_dump(mode="json"),
+            "item": item.model_dump(mode="json"),
+        }
+
+    @app.post("/api/v1/user-memory/proposals/{proposal_id}/rejection")
+    async def reject_user_memory_proposal(
+        proposal_id: ResourceId,
+        actor: Actor,
+        response: Response,
+    ) -> Any:
+        if user_memory is None:
+            raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
+        response.headers["Cache-Control"] = "no-store"
+        return await user_memory.reject(actor, proposal_id)
+
     @app.get("/api/health/live")
     async def live() -> dict[str, bool]:
         return {"live": True}
@@ -191,6 +296,15 @@ def create_app(
     async def release(agent_id: ResourceId, body: ReleaseManifest, actor: Actor) -> dict[str, str]:
         if agent_id != body.spec.agent_id:
             raise RuntimeFault("AGENT_ID_MISMATCH", 422)
+        if "release_admin" not in actor.roles:
+            raise RuntimeFault("FORBIDDEN", 403)
+        boundary = body.profiles.as_object().get("context_boundary")
+        boundary_version = boundary.get("version") if isinstance(boundary, dict) else None
+        if (
+            body.spec.memory_profile_ref == "user-memory@1"
+            or boundary_version == "user-memory@1"
+        ) and user_memory is None:
+            raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
         return {
             "release_id": body.spec.release_id,
             "manifest_hash": await store.register_release(actor, body),

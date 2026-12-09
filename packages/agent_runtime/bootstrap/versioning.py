@@ -6,16 +6,21 @@ import hashlib
 import sys
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pydantic import JsonValue
 
 from agent_runtime.bootstrap.server import ServerSettings, load_server_settings
-from agent_runtime.contracts.context import ContextProfile, SummaryCommitProfile
+from agent_runtime.contracts.context import (
+    ContextProfile,
+    MemoryBoundaryProfile,
+    SummaryCommitProfile,
+)
 from agent_runtime.contracts.evaluation_versions import ExecutionVersion
 from agent_runtime.contracts.execution import ExecutionProfile
 from agent_runtime.contracts.hashing import canonical_hash
@@ -23,6 +28,7 @@ from agent_runtime.contracts.plugins import AgentPlugin
 from agent_runtime.contracts.release import ReleaseManifest
 from agent_runtime.contracts.runtime import RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
+from agent_runtime.contracts.user_memory import UserMemoryProfile
 
 if TYPE_CHECKING:
     from agent_runtime.adapters.artifact_retention_postgres import PostgresArtifactRetention
@@ -33,6 +39,7 @@ if TYPE_CHECKING:
     from agent_runtime.runtime.extensions import RegisteredExtension
     from agent_runtime.runtime.releases import InstalledReleases
     from agent_runtime.tools.reads import RegisteredRead
+    from agent_runtime.tools.user_memory import RegisteredMemoryProposal
     from agent_runtime.tools.writes import WriteRegistry
 
 
@@ -133,6 +140,11 @@ class AgentReleaseRecord:
     model_runtime: ModelRuntime
     model_profile: ExecutionProfile
     model_binding_snapshot: JsonSnapshot | None = None
+    user_memory_enabled: bool = False
+    user_memory_entries: tuple[RegisteredMemoryProposal, ...] = ()
+    user_memory_entries_by_name: Mapping[str, RegisteredMemoryProposal] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 class ReleaseVerifier:
@@ -200,6 +212,8 @@ class ReleaseVerifier:
                 raise RuntimeFault("INSTALLED_RELEASE_DRIFT", 503)
             if record.rag_enabled and self.retrieval is not None:
                 self.retrieval.configuration_guard()
+            if record.user_memory_enabled and not self.settings.user_memory_enabled:
+                raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
         except (OSError, ValueError, PackageNotFoundError):
             raise RuntimeFault("INSTALLED_RELEASE_DRIFT", 503) from None
         if not self._dependencies_match or not record.model_runtime.ready():
@@ -226,13 +240,17 @@ class ReleaseVerifier:
             consistent = False
         tool_hashes: dict[str, str] = {}
         for binding in installed.spec.allowed_tools:
-            entry = record.read_entries_by_name.get(binding.name)
-            if entry is None:
+            read_entry = record.read_entries_by_name.get(binding.name)
+            if read_entry is not None:
+                entry_spec = read_entry.spec
+            elif (
+                mem_entry := record.user_memory_entries_by_name.get(binding.name)
+            ) is not None:
+                entry_spec = mem_entry.spec
+            else:
                 if record.write_registry is None:
                     raise RuntimeFault("TOOL_NOT_REGISTERED", 503)
                 entry_spec = record.write_registry.get(binding.name).spec
-            else:
-                entry_spec = entry.spec
             tool_hashes[f"{binding.name}@{binding.version}"] = entry_spec.content_hash
         profiles = installed.profiles.as_object()
         raw_environment = profiles.get("environment")
@@ -253,6 +271,9 @@ class ReleaseVerifier:
         profiles["extensions"] = record.extensions_snapshot.as_object()
         profiles["artifacts"] = self.artifacts.profile.model_dump(mode="json")
         profiles["context"] = record.context_profile.model_dump(mode="json")
+        profiles["context_boundary"] = (
+            UserMemoryProfile() if record.user_memory_enabled else MemoryBoundaryProfile()
+        ).model_dump(mode="json")
         profiles["summary_commit"] = self.summary_commit_profile.model_dump(mode="json")
         profiles["artifact_retention"] = self.artifact_retention.policy.model_dump(mode="json")
         profiles["retention"] = self.store.retention_policy.model_dump(mode="json")

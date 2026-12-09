@@ -91,6 +91,13 @@ class ArtifactSavedPayload(EventPayload):
     source_operation_id: Identifier
 
 
+class UserMemoryProposedPayload(EventPayload):
+    proposal_id: Identifier
+    kind: Literal["constraint", "preference"]
+    item_key: Identifier | None = None
+    expires_at: str
+
+
 PAYLOAD_TYPES: dict[str, type[EventPayload]] = {
     "run.accepted": RunAcceptedPayload,
     "run.started": RunStartedPayload,
@@ -105,6 +112,7 @@ PAYLOAD_TYPES: dict[str, type[EventPayload]] = {
     "artifact.saved": ArtifactSavedPayload,
     "approval.required": ApprovalRequiredPayload,
     "approval.decided": ApprovalDecidedPayload,
+    "user_memory.proposed": UserMemoryProposedPayload,
 }
 
 
@@ -130,6 +138,7 @@ class RuntimeEvent(Contract):
             "answer.invalidated": ("draft_id", "reason"),
             "run.completed": ("committed_draft_id", "commit_id", "result_hash"),
             "artifact.saved": ("artifact_ref", "session_id", "content_hash", "source_operation_id"),
+            "user_memory.proposed": ("proposal_id", "kind", "expires_at"),
         }
         for key in required.get(self.type, ()):
             if self.payload.get(key) is None:

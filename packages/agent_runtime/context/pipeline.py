@@ -29,6 +29,7 @@ from agent_runtime.contracts.hashing import canonical_hash, canonical_json
 from agent_runtime.contracts.models import ModelResult
 from agent_runtime.contracts.runtime import ClaimedRun, RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
+from agent_runtime.contracts.user_memory import UserMemoryProfile, UserMemoryStore
 
 Summarize = Callable[[ClaimedRun, str, JsonSnapshot, ModelCallPurpose], Awaitable[ModelResult]]
 
@@ -46,12 +47,21 @@ def summary_messages(prompt: str, revision: int, turns: tuple[ContextTurn, ...],
 class ContextPipeline:
     def __init__(self, source: ContextSource, artifacts: ContextArtifactProjection,
                  summarize: Summarize, execution: ExecutionProfile, profile: ContextProfile,
-                 summary_prompt: str, summaries: SummaryStore | None = None) -> None:
+                 summary_prompt: str, summaries: SummaryStore | None = None,
+                 user_memory: UserMemoryStore | None = None) -> None:
         if hashlib.sha256(summary_prompt.encode("utf-8")).hexdigest() != profile.summary_prompt_hash:
             raise ValueError("摘要提示词与固定profile不一致")
         self.source, self.artifacts, self.summarize = source, artifacts, summarize
         self.execution, self.profile, self.summary_prompt = execution, profile, summary_prompt
         self.summaries = summaries
+        self.user_memory = user_memory
+
+    def _require_user_memory_binding(self, run: ClaimedRun) -> bool:
+        boundary = require_memory_boundary(run.manifest)
+        expects_user_memory = isinstance(boundary, UserMemoryProfile)
+        if expects_user_memory != (self.user_memory is not None):
+            raise RuntimeFault("USER_MEMORY_PROFILE_MISMATCH", 409)
+        return expects_user_memory
 
     def count(self, messages: JsonSnapshot, tools: JsonSnapshot) -> int:
         return envelope_tokens(self.execution.route.model, messages.as_object_array(), tools.as_object_array(),
@@ -62,8 +72,10 @@ class ContextPipeline:
         return context_input_limit(self.execution)
 
     async def authorize(self, run: ClaimedRun, owner: str) -> None:
-        require_memory_boundary(run.manifest)
+        expects_user_memory = self._require_user_memory_binding(run)
         snapshot = await self.source.load(run, owner, self.profile)
+        if expects_user_memory and self.user_memory is not None:
+            await self.user_memory.capture_snapshot(run, owner)
         for turn in snapshot.turns:
             if any(m["role"] == "tool" for m in turn.messages.as_object_array()):
                 await self.artifacts.project_messages(run, owner, turn.messages, source_run_id=turn.run_id)
@@ -71,7 +83,7 @@ class ContextPipeline:
             await self.summaries.load_committed(run, owner)
 
     async def build(self, run: ClaimedRun, owner: str, messages: JsonSnapshot, tools: JsonSnapshot) -> BuiltContext:
-        require_memory_boundary(run.manifest)
+        expects_user_memory = self._require_user_memory_binding(run)
         if run.manifest.profiles.as_object().get("context") != self.profile.model_dump(mode="json"):
             raise RuntimeFault("CONTEXT_PROFILE_MISMATCH", 409)
         snapshot = await self.source.load(run, owner, self.profile)
@@ -83,6 +95,13 @@ class ContextPipeline:
         while system_count < len(raw) and raw[system_count]["role"] == "system":
             system_count += 1
         system = raw[:system_count]
+        memory_block: list[dict[str, object]] = []
+        if expects_user_memory and self.user_memory is not None:
+            mem_snapshot = await self.user_memory.capture_snapshot(run, owner)
+            if not mem_snapshot.is_empty:
+                memory_block = [
+                    {"role": "user", "content": canonical_json(mem_snapshot.to_context_payload())}
+                ]
         expected = run.history.as_object_array() if self.profile.history_mode == "success_history" else []
         history = [m for turn in snapshot.turns for m in turn.messages.as_object_array()]
         boundary = system_count + len(expected)
@@ -113,9 +132,9 @@ class ContextPipeline:
         protected = []
         if snapshot.protected_state.as_object():
             protected = [{"role": "user", "content": canonical_json({"kind": "runtime_pending_state", "data": snapshot.protected_state.materialize()})}]
-        full = project_model_messages([*system, *history, *protected, *current])
+        full = project_model_messages([*system, *memory_block, *history, *protected, *current])
         required_tail = [m for turn in projected_turns[-self.profile.keep_tail_turns:] for m in turn.messages.as_object_array()]
-        minimum = project_model_messages([*system, *required_tail, *protected, *current])
+        minimum = project_model_messages([*system, *memory_block, *required_tail, *protected, *current])
         # 必需内容已不可容纳时不再付费摘要，也不丢弃当前任务或半个工具事务组。
         require_context_capacity(self.count(minimum, tools), self.execution)
         count = self.count(full, tools)
@@ -145,7 +164,7 @@ class ContextPipeline:
             model_call_id=result.model_call_id, model_attempt_id=result.model_attempt_id)
         summary = {"role": "user", "content": canonical_json({"kind": "context_summary_data", **candidate.model_dump(mode="json")})}
         tail = [m for turn in projected_turns[len(older):] for m in turn.messages.as_object_array()]
-        built = project_model_messages([*system, summary, *tail, *protected, *current])
+        built = project_model_messages([*system, *memory_block, summary, *tail, *protected, *current])
         count = self.count(built, tools)
         require_context_capacity(count, self.execution)
         if self.summaries is not None:

@@ -18,6 +18,7 @@ from agent_runtime.adapters.artifact_retention_postgres import PostgresArtifactR
 from agent_runtime.adapters.artifacts_postgres import PostgresArtifacts
 from agent_runtime.adapters.recovery_postgres import PostgresRecoveryStore
 from agent_runtime.adapters.retention_postgres import PostgresRetention
+from agent_runtime.adapters.user_memory_postgres import PostgresUserMemory
 from agent_runtime.bootstrap.auth import IdentityProvider, build_authenticator
 from agent_runtime.bootstrap.providers import ModelRuntime, load_model_runtime
 from agent_runtime.bootstrap.server import ServerSettings, load_server_settings
@@ -43,12 +44,20 @@ from agent_runtime.contracts.release import ReleaseManifest
 from agent_runtime.contracts.runtime import Principal, RuntimeFault
 from agent_runtime.contracts.snapshots import JsonSnapshot
 from agent_runtime.contracts.specs import AgentSpec, KnowledgeBinding
+from agent_runtime.contracts.user_memory import UserMemoryProfile
 from agent_runtime.contracts.writes import ReconcileRequest, WriteOperation
 from agent_runtime.runtime.extensions import ExtensionChain, RegisteredExtension
 from agent_runtime.runtime.plugins import load_plugins, plugins_for_agent
 from agent_runtime.runtime.releases import InstalledReleases, build_development_release
 from agent_runtime.tools.artifacts import registered_artifact_reader
 from agent_runtime.tools.reads import RegisteredRead, validate_read_entries
+from agent_runtime.tools.user_memory import (
+    USER_MEMORY_PROPOSE_TOOL_NAME,
+    RegisteredMemoryProposal,
+    registered_user_memory_propose,
+    user_memory_propose_binding,
+    validate_user_memory_entries,
+)
 from agent_runtime.tools.writes import RegisteredWrite, WriteCoordinator, WriteRegistry
 
 if TYPE_CHECKING:
@@ -119,6 +128,9 @@ class SharedRuntimeAssembly:
             self.artifacts, ArtifactRetentionPolicy(), executor_installed=True
         )
         self.summary_commit_profile = SummaryCommitProfile()
+        self.user_memory: PostgresUserMemory | None = (
+            PostgresUserMemory(self.store) if self.settings.user_memory_enabled else None
+        )
 
         raw_specs = self._load_raw_specs()
         has_rag = any(item.rag_enabled for item in raw_specs)
@@ -281,15 +293,32 @@ class SharedRuntimeAssembly:
                 raise RuntimeFault("KNOWLEDGE_RUNTIME_REQUIRED", 503)
             read_entries = (registered_knowledge(self.retrieval.service), *read_entries)
 
+        if original.memory_profile_ref == "session-only@1":
+            context_boundary: MemoryBoundaryProfile | UserMemoryProfile = MemoryBoundaryProfile()
+            agent_user_memory = False
+        elif original.memory_profile_ref == "user-memory@1":
+            if not self.settings.user_memory_enabled:
+                raise RuntimeFault("USER_MEMORY_NOT_INSTALLED", 503)
+            context_boundary = UserMemoryProfile()
+            agent_user_memory = True
+        else:
+            raise RuntimeFault("MEMORY_PROFILE_NOT_INSTALLED", 422)
+
+        user_memory_entries: tuple[RegisteredMemoryProposal, ...] = (
+            (registered_user_memory_propose(),) if agent_user_memory else ()
+        )
+        user_memory_entries_by_name = validate_user_memory_entries(user_memory_entries)
+
         read_entries_by_name = validate_read_entries(read_entries)
         write_entries: tuple[RegisteredWrite, ...] = tuple(
             tool for plugin in scoped_plugins for tool in plugin.write_tools
         )
         write_registry = WriteRegistry(write_entries) if write_entries else None
 
-        entries: list[RegisteredRead | RegisteredWrite] = [
+        entries: list[RegisteredRead | RegisteredWrite | RegisteredMemoryProposal] = [
             *read_entries_by_name.values(),
             *write_entries,
+            *user_memory_entries_by_name.values(),
         ]
         agent_delegated = frozenset(
             item.spec.content_hash
@@ -297,15 +326,23 @@ class SharedRuntimeAssembly:
             if item.accounting_ref is not None
         )
 
-        allowed = {item.spec.as_object()["name"]: item for item in entries}
+        allowed: dict[str, RegisteredRead | RegisteredWrite | RegisteredMemoryProposal] = {}
+        for item in entries:
+            tool_name = str(item.spec.as_object()["name"])
+            if tool_name in allowed:
+                raise ValueError(f"Agent {agent_id} 不允许跨类型重名注册工具: {tool_name}")
+            allowed[tool_name] = item
+        allowed_bindings = [item for item in original.allowed_tools if item.name in allowed]
+        if agent_user_memory and all(
+            item.name != USER_MEMORY_PROPOSE_TOOL_NAME for item in allowed_bindings
+        ):
+            allowed_bindings.append(user_memory_propose_binding())
         release_prefix = f"{target.profile_name}-development"
         spec = original.model_copy(
             update={
                 "release_id": f"{release_prefix}@1",
                 "graph_version": "rag-chat-governed@1" if agent_rag else "create-agent-governed@1",
-                "allowed_tools": tuple(
-                    item for item in original.allowed_tools if item.name in allowed
-                ),
+                "allowed_tools": tuple(allowed_bindings),
             }
         )
         if agent_rag:
@@ -391,7 +428,7 @@ class SharedRuntimeAssembly:
             "artifacts": self.artifacts.profile.model_dump(mode="json"),
             "artifact_retention": self.artifact_retention.policy.model_dump(mode="json"),
             "context": agent_context_profile.model_dump(mode="json"),
-            "context_boundary": MemoryBoundaryProfile().model_dump(mode="json"),
+            "context_boundary": context_boundary.model_dump(mode="json"),
             "summary_commit": self.summary_commit_profile.model_dump(mode="json"),
             "extensions": extensions_snapshot.as_object(),
         }
@@ -441,6 +478,9 @@ class SharedRuntimeAssembly:
             model_runtime=model_runtime,
             model_profile=execution_profile,
             model_binding_snapshot=model_runtime.binding_snapshot,
+            user_memory_enabled=agent_user_memory,
+            user_memory_entries=user_memory_entries,
+            user_memory_entries_by_name=user_memory_entries_by_name,
         )
         return record, agent_delegated
 
@@ -502,3 +542,5 @@ class SharedRuntimeAssembly:
     async def require_optional_schema(self) -> None:
         if self.retrieval is not None:
             await self.retrieval.repository.require_schema()
+        if self.user_memory is not None:
+            await self.user_memory.require_schema()
