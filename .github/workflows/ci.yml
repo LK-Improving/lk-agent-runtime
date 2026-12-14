@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Lint, Isolation & Tests
+    runs-on: ubuntu-latest
+    env:
+      LLM_MOCK_MODE: "true"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+
+      - name: Install core and dev dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Run Ruff linter
+        run: uv run ruff check .
+
+      - name: Verify core isolation
+        run: make verify-core-isolation
+
+      - name: Run and verify Alembic migrations
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
+
+      - name: Run unit tests (with optional extras)
+        run: |
+          uv sync --frozen --extra dev --extra mcp --extra files --extra rag
+          uv run pytest -v
+
+      - name: Run unit tests (with optional mcp & rag extras)
+        run: |
+          uv sync --frozen --extra dev --extra mcp --extra rag
+          uv run pytest -v
+
+  docker-compose-check:
+    name: Validate Docker Compose
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Validate Compose profiles
+        run: |
+          docker compose config --quiet
+          docker compose --profile rag config --quiet
+          docker compose --profile infra config --quiet

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import struct
 from pathlib import Path
@@ -95,7 +96,10 @@ def test_query_table_duckdb_and_sqlite_enforce_row_cap(tmp_path: Path) -> None:
     csv_path = tmp_path / "sales.csv"
     csv_path.write_bytes(_make_large_csv(rows=500))
 
-    # 1. DuckDB 主引擎：请求 9999 行但系统硬上限为 30 行，必须截断且标记 truncated=True
+    has_duckdb = importlib.util.find_spec("duckdb") is not None
+    expected_primary_engine = "duckdb" if has_duckdb else "sqlite_readonly"
+
+    # 1. prefer_duckdb=True：已装 duckdb 走主引擎，未装时自动降级 sqlite_readonly；均严格校验 hard_max_rows=30 截断
     res_duck = execute_readonly_table_query(
         csv_path,
         "SELECT * FROM data ORDER BY id ASC",
@@ -103,14 +107,14 @@ def test_query_table_duckdb_and_sqlite_enforce_row_cap(tmp_path: Path) -> None:
         hard_max_rows=30,
         prefer_duckdb=True,
     )
-    assert res_duck["engine"] == "duckdb"
+    assert res_duck["engine"] == expected_primary_engine
     assert res_duck["total_table_rows"] == 500
     assert res_duck["limit_applied"] == 30
     assert res_duck["row_count"] == 30
     assert res_duck["truncated"] is True
     assert res_duck["rows"][0]["id"] == 1
 
-    # 2. DuckDB 聚合查询（WITH CTE + GROUP BY）
+    # 2. 聚合查询（WITH CTE + GROUP BY）在主引擎与降级引擎下均一致
     agg_duck = execute_readonly_table_query(
         csv_path,
         "WITH scoped AS (SELECT region, amount FROM data WHERE id <= 100) "
@@ -119,22 +123,23 @@ def test_query_table_duckdb_and_sqlite_enforce_row_cap(tmp_path: Path) -> None:
         hard_max_rows=200,
         prefer_duckdb=True,
     )
-    assert agg_duck["engine"] == "duckdb"
+    assert agg_duck["engine"] == expected_primary_engine
     assert agg_duck["row_count"] == 4
     assert agg_duck["truncated"] is False
     assert sum(r["cnt"] for r in agg_duck["rows"]) == 100
 
-    # 3. 无 DuckDB 时 SQLite C 级只读降级引擎也严格限行
+    # 3. 显式 prefer_duckdb=False 时强制走 SQLite C 级只读降级引擎，同样严格校验 hard_max_rows=30 截断
     res_sqlite = execute_readonly_table_query(
         csv_path,
         "SELECT id, region, amount FROM data ORDER BY id ASC",
         max_rows=100,
-        hard_max_rows=15,
+        hard_max_rows=30,
         prefer_duckdb=False,
     )
     assert res_sqlite["engine"] == "sqlite_readonly"
     assert res_sqlite["total_table_rows"] == 500
-    assert res_sqlite["row_count"] == 15
+    assert res_sqlite["limit_applied"] == 30
+    assert res_sqlite["row_count"] == 30
     assert res_sqlite["truncated"] is True
 
 
