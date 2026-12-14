@@ -39,8 +39,10 @@ jobs:
           uv run alembic upgrade head
           uv run alembic check
 
-      - name: Run unit tests (zero-dependency mode)
-        run: uv run pytest -v
+      - name: Run unit tests (with optional extras)
+        run: |
+          uv sync --frozen --extra dev --extra mcp --extra files --extra rag
+          uv run pytest -v
 
       - name: Run unit tests (with optional mcp & rag extras)
         run: |
