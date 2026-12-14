@@ -1,7 +1,7 @@
 [project]
-name = "agent-template"
+name = "lk-agent-runtime"
 version = "0.2.0"
-description = "Production-grade, lightweight, modular Python AI Agent template with self-built graph engine."
+description = "Production-grade, lightweight, modular Python AI Agent runtime with self-built graph engine."
 readme = "ARCHITECTURE.md"
 requires-python = ">=3.11"
 dependencies = [

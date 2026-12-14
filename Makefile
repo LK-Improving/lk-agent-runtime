@@ -8,7 +8,7 @@ EXTRAS ?=
 IMAGE_TAG ?= latest
 
 help:
-	@echo "agent-template 常用开发与一键裁剪命令："
+	@echo "lk-agent-runtime 常用开发与一键裁剪命令："
 	@echo "  make sync                    安装核心依赖"
 	@echo "  make sync-dev                安装核心 + 开发测试依赖"
 	@echo "  make sync-ext EXT=mcp        安装指定扩展可选依赖 (mcp/files/memory/rag)"
@@ -92,7 +92,7 @@ prune-all-extensions:
 	@$(MAKE) verify-core-isolation
 
 docker-build:
-	docker build --build-arg EXTRAS="$(EXTRAS)" -t agent-template:$(IMAGE_TAG) .
+	docker build --build-arg EXTRAS="$(EXTRAS)" -t lk-agent-runtime:$(IMAGE_TAG) .
 
 docker-up:
 	docker compose up -d --build

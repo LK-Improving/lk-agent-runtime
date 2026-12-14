@@ -1,6 +1,6 @@
-# Agent Template 架构规范与全局开发约定 (`ARCHITECTURE.md`)
+# lk-agent-runtime 架构规范与全局开发约定 (`ARCHITECTURE.md`)
 
-> 本文档定义 `agent-template` 的核心架构原则、分层边界、目录规划与工程安全规范，作为后续所有 Phase 迭代与业务开发的全局唯一真相源。
+> 本文档定义 `lk-agent-runtime` 的核心架构原则、分层边界、目录规划与工程安全规范，作为后续所有 Phase 迭代与业务开发的全局唯一真相源。
 
 ---
 
@@ -40,7 +40,7 @@
 ## 2. 完整目录规划与分阶段路线图
 
 ```text
-agent-template/
+lk-agent-runtime/
 ├── ARCHITECTURE.md            # [Phase 1] 全局架构规范与目录规划
 ├── README.md                  # [Phase 3] 快速上手、CLI 调试、Alembic 迁移、Qdrant 与容器部署手册
 ├── Makefile                   # [Phase 3] 常用开发、一键扩展裁剪与 Docker 编排命令

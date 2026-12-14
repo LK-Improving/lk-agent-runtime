@@ -1,5 +1,5 @@
 # ============================================================================
-# agent-template 容器化一键编排
+# lk-agent-runtime 容器化一键编排
 #   默认轻量启动（零外部组件，自动先跑 migrate 再启 app）：
 #     docker compose up -d --build
 #   一键拉起应用 + Qdrant（需搭配 EXTRAS=rag、ENABLED_EXTENSIONS=rag、RAG_BACKEND=qdrant）：
@@ -39,7 +39,7 @@ services:
   # 一次性数据库迁移服务：独立完成 alembic upgrade head，避免多 worker 并发冲突
   migrate:
     build: *app-build
-    image: agent-template:${IMAGE_TAG:-latest}
+    image: lk-agent-runtime:${IMAGE_TAG:-latest}
     env_file:
       - path: .env
         required: false
@@ -54,7 +54,7 @@ services:
   # 主 FastAPI SSE 应用服务（等待 migrate 成功后启动）
   app:
     build: *app-build
-    image: agent-template:${IMAGE_TAG:-latest}
+    image: lk-agent-runtime:${IMAGE_TAG:-latest}
     depends_on:
       migrate:
         condition: service_completed_successfully

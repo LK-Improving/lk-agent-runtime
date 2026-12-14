@@ -104,7 +104,7 @@ def create_app(
             obs_tracer.close()
 
     application = FastAPI(
-        title="agent-template API Server",
+        title="lk-agent-runtime API Server",
         version="0.2.0",
         description="轻量自研图编排 Agent 服务：SSE 流式对话、Checkpoint 持久化、人工审批恢复与同会话并发锁。",
         lifespan=lifespan,
@@ -133,6 +133,7 @@ def create_app(
     async def health() -> dict[str, Any]:
         return {
             "status": "ok",
+            "service": "lk-agent-runtime",
             "app_env": effective_settings.app_env,
             "llm_mock_mode": llm.mock_mode,
             "checkpoint_backend": effective_settings.checkpoint_backend,

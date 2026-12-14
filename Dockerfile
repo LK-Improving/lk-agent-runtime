@@ -3,8 +3,8 @@
 # ============================================================================
 # Stage 1: Builder (uv 多阶段构建，按 ARG EXTRAS 按需安装可选扩展依赖)
 # 用法示例：
-#   最小镜像：docker build -t agent-template:min .
-#   按需扩展：docker build --build-arg EXTRAS="mcp,rag" -t agent-template:rag .
+#   最小镜像：docker build -t lk-agent-runtime:min .
+#   按需扩展：docker build --build-arg EXTRAS="mcp,rag" -t lk-agent-runtime:rag .
 # ============================================================================
 FROM python:3.12-slim AS builder
 

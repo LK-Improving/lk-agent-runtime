@@ -42,7 +42,7 @@ def _configure_stdio() -> None:
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="agent-template 本地优先交互调试终端（直接消费图引擎事件流）",
+        description="lk-agent-runtime 本地优先交互调试终端（直接消费图引擎事件流）",
     )
     parser.add_argument(
         "--mock",
@@ -96,7 +96,7 @@ def _print_banner(
         "  [cyan]/reset[/]                重置对话历史与会话 ID（保留当前身份）\n"
         "  [cyan]/help[/] | [cyan]/exit[/]         帮助 / 退出"
     )
-    console.print(Panel(body, title="agent-template · Debug CLI", border_style="blue"))
+    console.print(Panel(body, title="lk-agent-runtime · Debug CLI", border_style="blue"))
 
 
 def _print_tools(console: Console, ctx: RuntimeContext, show_schema: bool = False) -> None:

@@ -1,4 +1,4 @@
-# agent-template
+# lk-agent-runtime
 
 生产级、轻量化、可按需裁剪的 Python AI Agent 项目模板仓库。  
 **无 LangGraph / LangChain / CrewAI 重框架绑架**，基于 `openai` (`AsyncOpenAI`)、`pydantic`、`fastapi`、`sqlalchemy`、`alembic` 与 `uv` 自研极简图编排引擎。
@@ -161,15 +161,15 @@ uv sync --extra rag
 
 ```bash
 # 1. 最小内核镜像（零可选重依赖）
-docker build -t agent-template:min .
+docker build -t lk-agent-runtime:min .
 # 或：make docker-build
 
 # 2. 按需打包指定扩展（支持逗号分隔，自动拆分为多个 --extra）
-docker build --build-arg EXTRAS="mcp,rag" -t agent-template:mcp-rag .
+docker build --build-arg EXTRAS="mcp,rag" -t lk-agent-runtime:mcp-rag .
 # 或：make docker-build EXTRAS=mcp,rag
 
 # 3. 生产全量基础设施依赖（Qdrant + PostgreSQL + Redis）
-docker build --build-arg EXTRAS="rag,postgres,memory" -t agent-template:infra .
+docker build --build-arg EXTRAS="rag,postgres,memory" -t lk-agent-runtime:infra .
 ```
 
 > **迁移防并发冲突约定**：镜像默认 `AUTO_MIGRATE=false`，严禁在多 worker 并发启动路径中写死迁移；推荐由独立 `migrate` 服务（或 K8s InitContainer/Job）执行 `alembic upgrade head`。仅单实例演示场景可显式传 `-e AUTO_MIGRATE=true`。
