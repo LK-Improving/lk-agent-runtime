@@ -1,0 +1,140 @@
+# ============================================================================
+# agent-template 容器化一键编排
+#   默认轻量启动（零外部组件，自动先跑 migrate 再启 app）：
+#     docker compose up -d --build
+#   一键拉起应用 + Qdrant（需搭配 EXTRAS=rag、ENABLED_EXTENSIONS=rag、RAG_BACKEND=qdrant）：
+#     EXTRAS=rag ENABLED_EXTENSIONS=rag RAG_BACKEND=qdrant docker compose --profile rag up -d --build
+#   完整生产基础设施（应用 + Qdrant + PostgreSQL + Redis）：
+#     EXTRAS=rag,postgres,memory docker compose --profile infra up -d --build
+# ============================================================================
+
+x-app-build: &app-build
+  context: .
+  dockerfile: Dockerfile
+  args:
+    EXTRAS: ${EXTRAS:-}
+
+x-app-env: &app-env
+  APP_ENV: ${APP_ENV:-prod}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+  LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+  LLM_MOCK_MODE: ${LLM_MOCK_MODE:-false}
+  ENGINE_MAX_STEPS: ${ENGINE_MAX_STEPS:-8}
+  CHECKPOINT_BACKEND: ${CHECKPOINT_BACKEND:-sqlite}
+  DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:///./data/agent_checkpoints.db}
+  TRACING_ENABLED: ${TRACING_ENABLED:-false}
+  TRACING_BACKEND: ${TRACING_BACKEND:-jsonl}
+  ENABLED_EXTENSIONS: ${ENABLED_EXTENSIONS:-}
+  RAG_BACKEND: ${RAG_BACKEND:-memory}
+  QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+  QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+  QDRANT_PATH: ${QDRANT_PATH:-}
+  QDRANT_COLLECTION: ${QDRANT_COLLECTION:-agent_knowledge_base}
+  RAG_FALLBACK_TO_MEMORY: ${RAG_FALLBACK_TO_MEMORY:-false}
+  AUTO_MIGRATE: "false"
+
+services:
+  # 一次性数据库迁移服务：独立完成 alembic upgrade head，避免多 worker 并发冲突
+  migrate:
+    build: *app-build
+    image: agent-template:${IMAGE_TAG:-latest}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *app-env
+      ALEMBIC_WAIT_FOR_DB_SECONDS: ${ALEMBIC_WAIT_FOR_DB_SECONDS:-15}
+    command: ["alembic", "upgrade", "head"]
+    volumes:
+      - agent_data:/app/data
+    restart: "no"
+
+  # 主 FastAPI SSE 应用服务（等待 migrate 成功后启动）
+  app:
+    build: *app-build
+    image: agent-template:${IMAGE_TAG:-latest}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *app-env
+    command: ["uvicorn", "server.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "${SERVER_PORT:-8000}:8000"
+    volumes:
+      - agent_data:/app/data
+      - agent_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  # 可选轻量向量库 Qdrant（通过 `--profile rag` 或 `--profile infra` 按需拉起）
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    profiles: ["rag", "infra"]
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+      - "${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333 && printf \"GET /readyz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\" >&3 && grep -q \"200\" <&3'",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  # 可选正式环境 PostgreSQL（通过 `--profile infra` 按需拉起）
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["infra"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agent}
+      POSTGRES_DB: ${POSTGRES_DB:-agent}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agent} -d ${POSTGRES_DB:-agent}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # 可选正式环境 Redis（供分布式会话锁/缓存扩展，通过 `--profile infra` 按需拉起）
+  redis:
+    image: redis:7-alpine
+    profiles: ["infra"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  agent_data:
+  agent_logs:
+  qdrant_data:
+  postgres_data:
+  redis_data:

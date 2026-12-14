@@ -103,13 +103,21 @@ class Settings(BaseSettings):
 
     @property
     def resolved_database_url(self) -> str:
-        """将相对路径 SQLite URL 统一解析为基于项目根目录的绝对路径，避免工作目录切换导致建错库。"""
+        """统一规范化异步数据库连接串：自动解析相对 SQLite 路径并兼容标准 postgresql:// 与 sqlite:/// 前缀。"""
+        url = self.database_url.strip()
+        if url.startswith("postgres://"):
+            return "postgresql+asyncpg://" + url[len("postgres://") :]
+        if url.startswith("postgresql://"):
+            return "postgresql+asyncpg://" + url[len("postgresql://") :]
+        if url.startswith("sqlite:///") and not url.startswith("sqlite+aiosqlite:///"):
+            url = "sqlite+aiosqlite:///" + url[len("sqlite:///") :]
+
         prefix = "sqlite+aiosqlite:///./"
-        if self.database_url.startswith(prefix):
-            rel = self.database_url[len(prefix) :]
+        if url.startswith(prefix):
+            rel = url[len(prefix) :]
             abs_path = (PROJECT_ROOT / rel).resolve().as_posix()
             return f"sqlite+aiosqlite:///{abs_path}"
-        return self.database_url
+        return url
 
 
 @lru_cache(maxsize=1)

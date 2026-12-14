@@ -1,8 +1,11 @@
 .PHONY: help sync sync-dev sync-ext migrate migrate-check cli cli-mock serve test lint \
-	verify-core-isolation prune-ext prune-mcp prune-files prune-skills prune-memory prune-rag prune-all-extensions
+	verify-core-isolation prune-ext prune-mcp prune-files prune-skills prune-memory prune-rag prune-all-extensions \
+	docker-build docker-up docker-up-rag docker-up-infra docker-down
 
 UV ?= uv
 EXT ?=
+EXTRAS ?=
+IMAGE_TAG ?= latest
 
 help:
 	@echo "agent-template 常用开发与一键裁剪命令："
@@ -23,6 +26,13 @@ help:
 	@echo "  make prune-memory            一键裁剪 extensions/memory"
 	@echo "  make prune-rag               一键裁剪 extensions/rag"
 	@echo "  make prune-all-extensions    一键裁剪全部 5 个可选扩展目录，保留极简内核"
+	@echo ""
+	@echo "容器化部署命令（支持按 EXTRAS 按需打包扩展）："
+	@echo "  make docker-build [EXTRAS=mcp,rag]  多阶段构建轻量镜像（默认最小内核）"
+	@echo "  make docker-up                      默认轻量拉起（先 migrate 再启 app）"
+	@echo "  make docker-up-rag                  拉起应用 + Qdrant（--profile rag）"
+	@echo "  make docker-up-infra                拉起应用 + Qdrant + Postgres + Redis（--profile infra）"
+	@echo "  make docker-down                    停止并清理全部 Compose 服务"
 
 sync:
 	$(UV) sync
@@ -80,3 +90,18 @@ prune-rag:
 prune-all-extensions:
 	$(UV) run python -c "import shutil; from pathlib import Path; exts = ('mcp', 'files', 'skills', 'memory', 'rag'); [shutil.rmtree(Path('extensions') / e) for e in exts if (Path('extensions') / e).exists()]; [Path('tests', f'test_ext_{e}.py').unlink() for e in exts if Path('tests', f'test_ext_{e}.py').exists()]; [Path('server', 'api', f'{e}.py').unlink() for e in exts if Path('server', 'api', f'{e}.py').exists()]; env_path = Path('.env'); lines = env_path.read_text(encoding='utf-8').splitlines() if env_path.exists() else []; new_lines = ['ENABLED_EXTENSIONS=' if line.startswith('ENABLED_EXTENSIONS=') else line for line in lines]; env_path.write_text('\n'.join(new_lines) + '\n', encoding='utf-8') if env_path.exists() else None; print('全部可选扩展目录已裁剪完成。')"
 	@$(MAKE) verify-core-isolation
+
+docker-build:
+	docker build --build-arg EXTRAS="$(EXTRAS)" -t agent-template:$(IMAGE_TAG) .
+
+docker-up:
+	docker compose up -d --build
+
+docker-up-rag:
+	docker compose --profile rag up -d --build
+
+docker-up-infra:
+	docker compose --profile infra up -d --build
+
+docker-down:
+	docker compose --profile rag --profile infra down

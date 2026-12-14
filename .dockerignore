@@ -1,0 +1,42 @@
+# Version control
+.git
+.gitignore
+.github
+
+# Local virtual environments & uv caches
+.venv
+venv
+.uv-cache*
+
+# Python caches & compiled bytecode
+__pycache__
+*.py[cod]
+*$py.class
+
+# Test, lint, typecheck caches & tests
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+htmlcov
+tests/
+
+# Local secrets & runtime databases/logs
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+data/
+logs/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode
+.idea

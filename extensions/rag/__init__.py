@@ -10,6 +10,7 @@ from extensions.rag.engines import (
     LexicalOverlapReranker,
     PurePythonBM25Retriever,
     QdrantDenseRetriever,
+    QdrantRetriever,
 )
 from extensions.rag.models import (
     KnowledgeChunk,
@@ -42,6 +43,7 @@ __all__ = [
     "LexicalOverlapReranker",
     "PurePythonBM25Retriever",
     "QdrantDenseRetriever",
+    "QdrantRetriever",
     "RAGConfig",
     "RAGDependencyError",
     "RetrievalHit",

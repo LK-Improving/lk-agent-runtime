@@ -20,7 +20,7 @@ cli.py / server/  ──▶  domain/  ──▶  core/  ◀──  extensions/
   - `extensions/files` + `server/api/files.py`：附件沙箱上传（图片仅传 `AttachmentRef`，严禁 Base64 进 State）、只读 SQL 表格查询（优先 DuckDB + 锁死外部访问 + 行数硬上限）。
   - `extensions/skills`：渐进式披露技能目录（`before_run` 仅注名称+一句话简介，`load_skill` 按需读完整 `SKILL.md`，合并静态 `domain/skills/` 与按 `user_id` 隔离的个人动态技能，防路径穿越）。
   - `extensions/memory`：ToC 长期个性化记忆（严格 `tenant_id + user_id` 隔离、`before_run` Top-K 限长召回、`after_run` 异步非阻塞提取、冲突覆盖与去重、`recall_user_memory` 自动隐藏 `ctx`）。
-  - `extensions/rag`：混合检索管线（BM25 + 向量 + RRF 融合 + 可选 Rerank，默认纯 Python 零重依赖，强制按 `tenant_id + allowed_roles` 预过滤，通过 `plugin.py` 注册 `search_knowledge_base` 返回带 `doc_id/score/snippet` 引用并限制字数上限）。
+  - `extensions/rag`：混合检索管线（BM25 + 向量 + RRF 融合 + 可选 Rerank）；默认纯 Python 零重依赖（`RAG_BACKEND=memory`），按需安装 `--extra rag` 后支持 **Qdrant** 远程服务（`QDRANT_URL` + `QDRANT_API_KEY`）与本地嵌入式文件模式（`QDRANT_PATH`），通过 `qdrant-client` 幂等初始化 Collection 及 `tenant_id` / `allowed_roles` KEYWORD Payload 索引，检索期强制 Filter 预过滤，通过 `plugin.py` 注册 `search_knowledge_base` 返回带 `doc_id/score/snippet` 来源引用的限长结果。
 - **`domain/`（业务层）**：YAML + Jinja2 提示词、纯 Python 业务工具、静态 Skill 与图编排——新项目 **95% 仅改这里**。
 
 详细规范见 [ARCHITECTURE.md](ARCHITECTURE.md)。
@@ -125,7 +125,81 @@ uv run alembic revision --autogenerate -m "describe your schema change"
 
 ---
 
-## 4. Makefile 插件一键裁剪与常用命令
+## 4. 启用 Qdrant 可选向量检索后端
+
+`extensions/rag` 默认使用零重依赖纯 Python 内存检索（`RAG_BACKEND=memory`），确保未安装 `qdrant-client` 时测试与核心运行零报错。如需接入真实 Qdrant 向量库：
+
+### 4.1 安装可选依赖
+```bash
+uv sync --extra rag
+```
+
+### 4.2 两种运行模式（Collection 与 `tenant_id` / `allowed_roles` Payload 索引均由代码幂等初始化，不侵入 Alembic）
+- **模式 A：远程 Qdrant 服务模式**（适合生产与 `docker compose --profile rag`）
+  ```dotenv
+  ENABLED_EXTENSIONS=rag
+  RAG_BACKEND=qdrant
+  QDRANT_URL=http://localhost:6333
+  QDRANT_API_KEY=                  # 如开启鉴权则填写
+  QDRANT_COLLECTION=agent_knowledge_base
+  ```
+- **模式 B：本地嵌入式文件模式**（单机持久化，无需启动单独 Qdrant 容器）
+  ```dotenv
+  ENABLED_EXTENSIONS=rag
+  RAG_BACKEND=qdrant
+  QDRANT_PATH=data/qdrant_local
+  QDRANT_COLLECTION=agent_knowledge_base
+  ```
+> 如环境未安装 `qdrant-client`：默认交由 `extensions/loader.py` 安全跳过并提示 `uv sync --extra rag`；也可设置 `RAG_FALLBACK_TO_MEMORY=true` 优雅降级至纯 Python 内存检索。
+
+---
+
+## 5. 容器化一键部署（Docker & Docker Compose）
+
+### 5.1 最小化镜像与按需扩展构建（`ARG EXTRAS`）
+`Dockerfile` 基于 `python:3.12-slim` 与 `uv` 多阶段构建，仅打包 `.venv` 与运行时代码，以非 root 用户运行并内置 `/health` 健康检查：
+
+```bash
+# 1. 最小内核镜像（零可选重依赖）
+docker build -t agent-template:min .
+# 或：make docker-build
+
+# 2. 按需打包指定扩展（支持逗号分隔，自动拆分为多个 --extra）
+docker build --build-arg EXTRAS="mcp,rag" -t agent-template:mcp-rag .
+# 或：make docker-build EXTRAS=mcp,rag
+
+# 3. 生产全量基础设施依赖（Qdrant + PostgreSQL + Redis）
+docker build --build-arg EXTRAS="rag,postgres,memory" -t agent-template:infra .
+```
+
+> **迁移防并发冲突约定**：镜像默认 `AUTO_MIGRATE=false`，严禁在多 worker 并发启动路径中写死迁移；推荐由独立 `migrate` 服务（或 K8s InitContainer/Job）执行 `alembic upgrade head`。仅单实例演示场景可显式传 `-e AUTO_MIGRATE=true`。
+
+### 5.2 Docker Compose 一键编排
+```bash
+# 1. 默认轻量启动（零外部组件：先由 migrate 跑完 SQLite 迁移，再启动 app）
+docker compose up -d --build
+# 或：make docker-up
+
+# 2. 一键拉起应用 + Qdrant（需在 .env 或命令中传入 EXTRAS=rag、ENABLED_EXTENSIONS=rag、RAG_BACKEND=qdrant）
+# Bash / Zsh:
+EXTRAS=rag ENABLED_EXTENSIONS=rag RAG_BACKEND=qdrant docker compose --profile rag up -d --build
+# PowerShell:
+$env:EXTRAS="rag"; $env:ENABLED_EXTENSIONS="rag"; $env:RAG_BACKEND="qdrant"; docker compose --profile rag up -d --build
+# 或（.env 配好后）：make docker-up-rag
+
+# 3. 一键拉起完整基础设施（应用 + Qdrant + PostgreSQL + Redis）
+# 在 .env 中设置 DATABASE_URL=postgresql+asyncpg://agent:agent@postgres:5432/agent 与 EXTRAS=rag,postgres,memory
+docker compose --profile infra up -d --build
+# 或：make docker-up-infra
+
+# 4. 停止并清理全部 Profile 服务
+docker compose --profile rag --profile infra down
+# 或：make docker-down
+```
+
+---
+
+## 6. Makefile 插件一键裁剪与常用命令
 
 新项目无需全部 5 个插件时，可使用 `Makefile` 一键裁剪指定扩展（自动删除插件目录、对应单测与扩展路由，清理 `.env` 的 `ENABLED_EXTENSIONS`，并执行 `verify-core-isolation` 确认 `core/` 零反向依赖）：
 
@@ -159,11 +233,15 @@ make cli-mock        # 启动本地 Mock CLI
 make serve           # 启动 FastAPI 热重载服务
 make test            # 运行全部 pytest 单元测试
 make lint            # 运行 ruff 代码检查
+make docker-build    # 构建最小镜像（可追加 EXTRAS=mcp,rag）
+make docker-up       # 默认轻量拉起 migrate + app
+make docker-up-rag   # 拉起应用 + Qdrant (--profile rag)
+make docker-down     # 停止全部 Compose 服务
 ```
 
 ---
 
-## 5. 测试与代码检查
+## 7. 测试与代码检查
 
 ```bash
 # 运行全部单元测试（无需外部数据库或重型向量库依赖即可直接跑通）

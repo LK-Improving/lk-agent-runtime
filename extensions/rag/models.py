@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from core.context import RuntimeContext
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 class RAGDependencyError(ModuleNotFoundError):
@@ -13,7 +16,7 @@ class RAGDependencyError(ModuleNotFoundError):
 
     def __init__(self, missing_module: str = "qdrant_client") -> None:
         super().__init__(
-            f"缺少可选依赖 '{missing_module}'，请执行 `uv sync --extra rag` 安装 RAG 向量检索依赖。",
+            f"缺少可选依赖 '{missing_module}'，请执行 `uv sync --extra rag` 安装 Qdrant 向量检索依赖。",
             name=missing_module,
         )
 
@@ -23,7 +26,19 @@ class RAGConfig(BaseModel):
 
     backend: Literal["memory", "qdrant"] = Field(default="memory")
     qdrant_url: str = Field(default="http://localhost:6333")
-    qdrant_collection: str = Field(default="agent_knowledge_base")
+    qdrant_api_key: str = Field(default="")
+    qdrant_path: str = Field(
+        default="",
+        description="非空时启用 Qdrant 本地嵌入式文件模式（无需单独启动 Qdrant 容器）",
+    )
+    qdrant_collection: str = Field(
+        default="agent_knowledge_base",
+        pattern=r"^[a-zA-Z0-9_-]{1,128}$",
+    )
+    fallback_to_memory: bool = Field(
+        default=False,
+        description="true 时若未安装 qdrant-client 自动降级为纯 Python 内存检索并打印告警",
+    )
     embedding_dims: int = Field(default=128, ge=16, le=4096)
     rrf_k: int = Field(default=60, ge=1, le=200)
     bm25_weight: float = Field(default=1.0, ge=0.0)
@@ -34,16 +49,51 @@ class RAGConfig(BaseModel):
     max_snippet_chars: int = Field(default=500, ge=50, le=4000)
     max_total_chars: int = Field(default=3000, ge=200, le=20000)
 
+    @model_validator(mode="after")
+    def _validate_qdrant_endpoint(self) -> RAGConfig:
+        if self.backend == "qdrant":
+            has_path = bool(self.qdrant_path.strip())
+            has_url = bool(self.qdrant_url.strip())
+            if not has_path and not has_url:
+                raise ValueError(
+                    "RAG_BACKEND=qdrant 时必须至少配置 QDRANT_URL（远程模式）或 QDRANT_PATH（本地嵌入式模式）。"
+                )
+        return self
+
+    @property
+    def qdrant_mode(self) -> Literal["local_path", "remote_url"]:
+        return "local_path" if self.qdrant_path.strip() else "remote_url"
+
+    @property
+    def resolved_qdrant_path(self) -> Path | None:
+        raw = self.qdrant_path.strip()
+        if not raw:
+            return None
+        path = Path(raw)
+        return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+
     @classmethod
     def from_env(cls) -> RAGConfig:
         raw_backend = os.getenv("RAG_BACKEND", "memory").strip().lower()
         backend: Literal["memory", "qdrant"] = "qdrant" if raw_backend == "qdrant" else "memory"
         rerank_raw = os.getenv("RAG_RERANK_ENABLED", "false").strip().lower()
         rerank_enabled = rerank_raw in {"1", "true", "yes", "on"}
+        fallback_raw = os.getenv("RAG_FALLBACK_TO_MEMORY", "false").strip().lower()
+        fallback_to_memory = fallback_raw in {"1", "true", "yes", "on"}
+
+        # 优先读取标准 QDRANT_* 变量，兼容早期 RAG_QDRANT_* 变量名
+        qdrant_url = os.getenv("QDRANT_URL", os.getenv("RAG_QDRANT_URL", "http://localhost:6333"))
+        qdrant_collection = os.getenv(
+            "QDRANT_COLLECTION",
+            os.getenv("RAG_QDRANT_COLLECTION", "agent_knowledge_base"),
+        )
         return cls(
             backend=backend,
-            qdrant_url=os.getenv("RAG_QDRANT_URL", "http://localhost:6333"),
-            qdrant_collection=os.getenv("RAG_QDRANT_COLLECTION", "agent_knowledge_base"),
+            qdrant_url=qdrant_url.strip(),
+            qdrant_api_key=os.getenv("QDRANT_API_KEY", "").strip(),
+            qdrant_path=os.getenv("QDRANT_PATH", "").strip(),
+            qdrant_collection=qdrant_collection.strip() or "agent_knowledge_base",
+            fallback_to_memory=fallback_to_memory,
             rerank_enabled=rerank_enabled,
             default_top_k=int(os.getenv("RAG_DEFAULT_TOP_K", "5")),
             hard_max_top_k=int(os.getenv("RAG_HARD_MAX_TOP_K", "10")),

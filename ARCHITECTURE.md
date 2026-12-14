@@ -42,8 +42,11 @@
 ```text
 agent-template/
 ├── ARCHITECTURE.md            # [Phase 1] 全局架构规范与目录规划
-├── README.md                  # [Phase 3] 快速上手、CLI 调试、Alembic 迁移与 Makefile 裁剪手册
-├── Makefile                   # [Phase 3] 常用开发与一键扩展裁剪命令 (make prune-*)
+├── README.md                  # [Phase 3] 快速上手、CLI 调试、Alembic 迁移、Qdrant 与容器部署手册
+├── Makefile                   # [Phase 3] 常用开发、一键扩展裁剪与 Docker 编排命令
+├── .dockerignore              # [Phase 3] 容器构建上下文排除规则
+├── Dockerfile                 # [Phase 3] uv 多阶段构建（支持 ARG EXTRAS 按需打包、非 root、HEALTHCHECK）
+├── docker-compose.yml         # [Phase 3] 默认 migrate+app 轻量编排 + rag(Qdrant) / infra(Postgres+Redis) Profile
 ├── pyproject.toml             # [Phase 1] uv 依赖与 optional-dependencies 隔离配置
 ├── .env.example               # [Phase 1] 环境变量模板
 ├── cli.py                     # [Phase 1] 本地交互调试终端（消费引擎事件流）
@@ -70,7 +73,7 @@ agent-template/
 │   ├── files/                 # [Phase 3] 附件引用 AttachmentRef、只读 SQL 表格查询 (DuckDB) 与文档解析 (extra: files)
 │   ├── skills/                # [Phase 3] 渐进式披露技能目录 (before_run Hook)、load_skill 与个人动态技能隔离仓储
 │   ├── memory/                # [Phase 3] ToC 长期记忆（tenant+user 隔离、before_run Top-K 限长召回、after_run 异步提取、冲突覆盖与去重）
-│   └── rag/                   # [Phase 3] 混合检索管线（BM25+向量+RRF+可选Rerank、多租户与角色预过滤、plugin.py, extra: rag）
+│   └── rag/                   # [Phase 3] 混合检索管线（BM25+向量+RRF+可选Rerank，内置纯Python内存与Qdrant双模式，幂等建索引，extra: rag）
 │
 ├── domain/                    # [业务层] 新项目 95% 改动集中于此
 │   ├── __init__.py            # [Phase 1]

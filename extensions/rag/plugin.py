@@ -15,9 +15,9 @@ from extensions.rag.engines import (
     InMemoryVectorRetriever,
     LexicalOverlapReranker,
     PurePythonBM25Retriever,
-    QdrantDenseRetriever,
+    QdrantRetriever,
 )
-from extensions.rag.models import RAGConfig
+from extensions.rag.models import RAGConfig, RAGDependencyError
 from extensions.rag.pipeline import HybridRAGPipeline
 
 EXTENSION_NAME = "rag"
@@ -37,11 +37,16 @@ def create_rag_pipeline(
 
     dense_retriever: BaseDenseRetriever
     if effective.backend == "qdrant":
-        dense_retriever = QdrantDenseRetriever(
-            url=effective.qdrant_url,
-            collection_name=effective.qdrant_collection,
-            embedder=embedder,
-        )
+        try:
+            dense_retriever = QdrantRetriever.from_config(effective, embedder=embedder)
+        except RAGDependencyError:
+            if not effective.fallback_to_memory:
+                raise
+            logger.warning(
+                "RAG_BACKEND=qdrant 但未安装可选依赖 `qdrant-client`（请执行 `uv sync --extra rag`），"
+                "由于 RAG_FALLBACK_TO_MEMORY=true，已优雅降级为纯 Python 内存检索。"
+            )
+            dense_retriever = InMemoryVectorRetriever(embedder=embedder)
     else:
         dense_retriever = InMemoryVectorRetriever(embedder=embedder)
 
@@ -111,7 +116,10 @@ def setup(ext_ctx: ExtensionContext) -> HybridRAGPipeline:
 
 
 async def shutdown(ext_ctx: ExtensionContext) -> None:
-    """扩展卸载钩子：注销 RAG 工具。"""
+    """扩展卸载钩子：关闭向量库连接并注销 RAG 工具。"""
+    pipeline = ext_ctx.metadata.get("rag_pipeline")
+    if isinstance(pipeline, HybridRAGPipeline):
+        pipeline.dense_retriever.close()
     tool_names = ext_ctx.metadata.pop("rag_tools", [])
     for name in tool_names:
         ext_ctx.registry.unregister_tool(name)

@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import logging
 import math
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from core.context import RuntimeContext
-from extensions.rag.models import KnowledgeChunk, RAGDependencyError, RetrievalHit
+from extensions.rag.models import KnowledgeChunk, RAGConfig, RAGDependencyError, RetrievalHit
+
+logger = logging.getLogger("agent.extensions.rag")
 
 
 def tokenize_text(text: str) -> list[str]:
@@ -70,6 +74,9 @@ class BaseDenseRetriever(ABC):
     @abstractmethod
     def search(self, query: str, ctx: RuntimeContext, *, top_k: int = 10) -> list[RetrievalHit]:
         """强制按 ctx.tenant_id + ctx.roles 预过滤后执行向量相似度检索。"""
+
+    def close(self) -> None:  # noqa: B027
+        """释放底层向量库连接或嵌入式文件锁（默认无操作）。"""
 
 
 class BaseReranker(ABC):
@@ -314,16 +321,32 @@ class LexicalOverlapReranker(BaseReranker):
 # ============================================================================
 # 可选真实向量库适配器（仅在安装 `uv sync --extra rag` 且 RAG_BACKEND=qdrant 时延迟导入）
 # ============================================================================
-class QdrantDenseRetriever(BaseDenseRetriever):
-    """Qdrant 真实向量库适配器（延迟导入 qdrant_client，原生按 tenant_id + allowed_roles 过滤）。"""
+class QdrantRetriever(BaseDenseRetriever):
+    """Qdrant 真实向量库检索器（支持远程 URL+API Key 与本地嵌入式 QDRANT_PATH 双模式）。
+
+    设计要点：
+    1. 延迟导入 `qdrant_client`，未安装 `--extra rag` 时抛出 `RAGDependencyError` 提示安装。
+    2. 通过 `ensure_collection_and_indexes()` 幂等初始化 Collection 及 `tenant_id` /
+       `allowed_roles` 的 KEYWORD Payload 索引，不侵入 Alembic 关系型迁移。
+    3. 检索时在 Qdrant `Filter` 层强制按 `tenant_id` 与 `allowed_roles` 过滤，严禁跨租户或越权召回。
+    """
+
+    PAYLOAD_INDEX_FIELDS: tuple[str, ...] = ("tenant_id", "allowed_roles")
 
     def __init__(
         self,
         *,
-        url: str = "http://localhost:6333",
+        url: str | None = "http://localhost:6333",
+        api_key: str | None = None,
+        path: str | Path | None = None,
         collection_name: str = "agent_knowledge_base",
         embedder: BaseEmbeddingProvider | None = None,
     ) -> None:
+        cleaned_path = str(path).strip() if path is not None else ""
+        cleaned_url = (url or "").strip()
+        if not cleaned_path and not cleaned_url:
+            raise ValueError("QdrantRetriever 必须提供 url（远程模式）或 path（本地嵌入式模式）。")
+
         try:
             qdrant_mod = importlib.import_module("qdrant_client")
             models_mod = importlib.import_module("qdrant_client.models")
@@ -333,10 +356,38 @@ class QdrantDenseRetriever(BaseDenseRetriever):
         self._models = models_mod
         self.collection_name = collection_name
         self.embedder = embedder or HashingEmbeddingProvider()
-        self._client: Any = qdrant_mod.QdrantClient(url=url)
-        self._ensure_collection()
+        self.mode: str = "local_path" if cleaned_path else "remote_url"
 
-    def _ensure_collection(self) -> None:
+        if cleaned_path:
+            local_dir = Path(cleaned_path)
+            local_dir.mkdir(parents=True, exist_ok=True)
+            self._client: Any = qdrant_mod.QdrantClient(path=str(local_dir))
+        else:
+            client_kwargs: dict[str, Any] = {"url": cleaned_url}
+            if api_key and api_key.strip():
+                client_kwargs["api_key"] = api_key.strip()
+            self._client = qdrant_mod.QdrantClient(**client_kwargs)
+
+        self.ensure_collection_and_indexes()
+
+    @classmethod
+    def from_config(
+        cls,
+        config: RAGConfig,
+        *,
+        embedder: BaseEmbeddingProvider | None = None,
+    ) -> QdrantRetriever:
+        resolved_path = config.resolved_qdrant_path
+        return cls(
+            url=None if resolved_path is not None else config.qdrant_url,
+            api_key=config.qdrant_api_key or None,
+            path=resolved_path,
+            collection_name=config.qdrant_collection,
+            embedder=embedder,
+        )
+
+    def ensure_collection_and_indexes(self) -> None:
+        """幂等初始化 Qdrant Collection 与 tenant_id / allowed_roles KEYWORD Payload 索引。"""
         if not self._client.collection_exists(self.collection_name):
             self._client.create_collection(
                 collection_name=self.collection_name,
@@ -345,6 +396,52 @@ class QdrantDenseRetriever(BaseDenseRetriever):
                     distance=self._models.Distance.COSINE,
                 ),
             )
+
+        if not hasattr(self._client, "create_payload_index"):
+            return
+
+        payload_schema = getattr(self._models, "PayloadSchemaType", None)
+        keyword_schema = getattr(payload_schema, "KEYWORD", "keyword")
+        for field_name in self.PAYLOAD_INDEX_FIELDS:
+            try:
+                self._client.create_payload_index(
+                    collection_name=self.collection_name,
+                    field_name=field_name,
+                    field_schema=keyword_schema,
+                )
+            except NotImplementedError:
+                logger.debug(
+                    "当前 Qdrant 本地模式不支持显式 create_payload_index(%s)，已跳过。",
+                    field_name,
+                )
+            except Exception as exc:
+                # 若索引已存在则视为幂等成功，其他异常记录告警避免阻塞初始化
+                if "already exists" not in str(exc).lower():
+                    logger.warning(
+                        "创建 Qdrant Payload 索引 '%s' 失败（已忽略，继续运行）: %s",
+                        field_name,
+                        exc,
+                    )
+
+    def build_search_filter(self, ctx: RuntimeContext) -> Any:
+        """构造强制隔离 tenant_id 与 allowed_roles 的 Qdrant Filter 对象。"""
+        tenant_id = ctx.tenant_id.strip()
+        if not tenant_id:
+            raise ValueError("RuntimeContext.tenant_id 不能为空，禁止无租户过滤检索 Qdrant。")
+
+        allowed_role_values = ["*", *list(ctx.roles)]
+        return self._models.Filter(
+            must=[
+                self._models.FieldCondition(
+                    key="tenant_id",
+                    match=self._models.MatchValue(value=tenant_id),
+                ),
+                self._models.FieldCondition(
+                    key="allowed_roles",
+                    match=self._models.MatchAny(any=allowed_role_values),
+                ),
+            ]
+        )
 
     @staticmethod
     def _point_id(chunk_id: str) -> str:
@@ -395,20 +492,7 @@ class QdrantDenseRetriever(BaseDenseRetriever):
         return 1
 
     def search(self, query: str, ctx: RuntimeContext, *, top_k: int = 10) -> list[RetrievalHit]:
-        # 在向量索引层原生强制 tenant_id + allowed_roles 过滤
-        allowed_role_values = ["*", *list(ctx.roles)]
-        flt = self._models.Filter(
-            must=[
-                self._models.FieldCondition(
-                    key="tenant_id",
-                    match=self._models.MatchValue(value=ctx.tenant_id),
-                ),
-                self._models.FieldCondition(
-                    key="allowed_roles",
-                    match=self._models.MatchAny(any=allowed_role_values),
-                ),
-            ]
-        )
+        flt = self.build_search_filter(ctx)
         response = self._client.query_points(
             collection_name=self.collection_name,
             query=self.embedder.embed(query),
@@ -433,3 +517,11 @@ class QdrantDenseRetriever(BaseDenseRetriever):
                 )
             )
         return hits
+
+    def close(self) -> None:
+        if hasattr(self._client, "close"):
+            self._client.close()
+
+
+# 向后兼容别名
+QdrantDenseRetriever = QdrantRetriever

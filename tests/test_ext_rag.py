@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import json
+import types
 from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from config.settings import Settings
 from core.context import RuntimeContext
@@ -13,13 +18,15 @@ from extensions.rag import (
     BaseDenseRetriever,
     BaseReranker,
     HybridRAGPipeline,
+    InMemoryVectorRetriever,
     KnowledgeChunk,
     LexicalOverlapReranker,
     PurePythonBM25Retriever,
-    QdrantDenseRetriever,
+    QdrantRetriever,
     RAGConfig,
     RAGDependencyError,
     RetrievalHit,
+    create_rag_pipeline,
     reciprocal_rank_fusion,
 )
 from extensions.rag.plugin import register_rag_tools
@@ -269,7 +276,255 @@ async def test_search_knowledge_base_tool_hides_ctx_and_enforces_budgets() -> No
     assert json.loads(spoof.content)["count"] == 0
 
 
-def test_qdrant_retriever_raises_clear_dependency_error_when_missing(
+def test_rag_config_qdrant_validation_and_env_parsing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # 1. 远程 URL + API Key 模式
+    monkeypatch.setenv("RAG_BACKEND", "qdrant")
+    monkeypatch.setenv("QDRANT_URL", "http://qdrant:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "secret-token")
+    monkeypatch.delenv("QDRANT_PATH", raising=False)
+    monkeypatch.setenv("QDRANT_COLLECTION", "kb_prod")
+
+    cfg_remote = RAGConfig.from_env()
+    assert cfg_remote.backend == "qdrant"
+    assert cfg_remote.qdrant_mode == "remote_url"
+    assert cfg_remote.qdrant_url == "http://qdrant:6333"
+    assert cfg_remote.qdrant_api_key == "secret-token"
+    assert cfg_remote.qdrant_collection == "kb_prod"
+
+    # 2. 本地嵌入式文件模式（QDRANT_PATH）
+    local_dir = tmp_path / "embedded_qdrant"
+    monkeypatch.setenv("QDRANT_PATH", str(local_dir))
+    cfg_local = RAGConfig.from_env()
+    assert cfg_local.qdrant_mode == "local_path"
+    assert cfg_local.resolved_qdrant_path == local_dir.resolve()
+
+    # 3. URL 与 PATH 同时为空时校验失败
+    with pytest.raises(ValidationError):
+        RAGConfig(backend="qdrant", qdrant_url="", qdrant_path="")
+
+    # 4. 非法 Collection 名称校验失败
+    with pytest.raises(ValidationError):
+        RAGConfig(backend="qdrant", qdrant_collection="bad/collection name")
+
+
+def _build_fake_qdrant_modules() -> tuple[types.ModuleType, types.ModuleType, list[Any]]:
+    """构造零依赖 Mock qdrant_client 与 models 模块，验证 Filter/索引/双模式客户端。"""
+
+    @dataclass
+    class VectorParams:
+        size: int
+        distance: str
+
+    @dataclass
+    class MatchValue:
+        value: Any
+
+    @dataclass
+    class MatchAny:
+        any: list[Any]
+
+    @dataclass
+    class FieldCondition:
+        key: str
+        match: Any
+
+    @dataclass
+    class Filter:
+        must: list[FieldCondition]
+
+    @dataclass
+    class FilterSelector:
+        filter: Filter
+
+    @dataclass
+    class PointStruct:
+        id: str
+        vector: list[float]
+        payload: dict[str, Any]
+
+    @dataclass
+    class ScoredPoint:
+        id: str
+        score: float
+        payload: dict[str, Any]
+
+    class Distance:
+        COSINE = "Cosine"
+
+    class PayloadSchemaType:
+        KEYWORD = "keyword"
+
+    created_clients: list[Any] = []
+
+    class FakeQdrantClient:
+        def __init__(self, **kwargs: Any) -> None:
+            self.init_kwargs = kwargs
+            self.collections: dict[str, list[PointStruct]] = {}
+            self.create_collection_calls: list[dict[str, Any]] = []
+            self.payload_index_calls: list[tuple[str, str, Any]] = []
+            self.last_query_filter: Filter | None = None
+            self.last_delete_filter: Filter | None = None
+            self.closed = False
+            created_clients.append(self)
+
+        def collection_exists(self, collection_name: str) -> bool:
+            return collection_name in self.collections
+
+        def create_collection(self, *, collection_name: str, vectors_config: Any) -> None:
+            self.create_collection_calls.append(
+                {"collection_name": collection_name, "vectors_config": vectors_config}
+            )
+            self.collections[collection_name] = []
+
+        def create_payload_index(
+            self,
+            *,
+            collection_name: str,
+            field_name: str,
+            field_schema: Any,
+        ) -> None:
+            self.payload_index_calls.append((collection_name, field_name, field_schema))
+
+        def upsert(self, *, collection_name: str, points: list[PointStruct]) -> None:
+            self.collections.setdefault(collection_name, []).extend(points)
+
+        def query_points(
+            self,
+            *,
+            collection_name: str,
+            query: list[float],
+            query_filter: Filter,
+            limit: int,
+        ) -> Any:
+            self.last_query_filter = query_filter
+            # 在 Mock 客户端内真实执行 Filter 匹配，验证严格租户与角色隔离
+            matched: list[ScoredPoint] = []
+            for pt in self.collections.get(collection_name, []):
+                ok = True
+                for cond in query_filter.must:
+                    val = pt.payload.get(cond.key)
+                    if isinstance(cond.match, MatchValue):
+                        if val != cond.match.value:
+                            ok = False
+                    elif isinstance(cond.match, MatchAny):
+                        val_list = val if isinstance(val, list) else [val]
+                        if not any(v in cond.match.any for v in val_list):
+                            ok = False
+                if ok:
+                    score = sum(a * b for a, b in zip(query, pt.vector, strict=False))
+                    matched.append(ScoredPoint(id=pt.id, score=score, payload=pt.payload))
+            matched.sort(key=lambda p: p.score, reverse=True)
+            return types.SimpleNamespace(points=matched[:limit])
+
+        def delete(self, *, collection_name: str, points_selector: FilterSelector) -> None:
+            self.last_delete_filter = points_selector.filter
+
+        def close(self) -> None:
+            self.closed = True
+
+    qdrant_mod = types.ModuleType("qdrant_client")
+    qdrant_mod.QdrantClient = FakeQdrantClient  # type: ignore[attr-defined]
+
+    models_mod = types.ModuleType("qdrant_client.models")
+    models_mod.VectorParams = VectorParams  # type: ignore[attr-defined]
+    models_mod.Distance = Distance  # type: ignore[attr-defined]
+    models_mod.PayloadSchemaType = PayloadSchemaType  # type: ignore[attr-defined]
+    models_mod.MatchValue = MatchValue  # type: ignore[attr-defined]
+    models_mod.MatchAny = MatchAny  # type: ignore[attr-defined]
+    models_mod.FieldCondition = FieldCondition  # type: ignore[attr-defined]
+    models_mod.Filter = Filter  # type: ignore[attr-defined]
+    models_mod.FilterSelector = FilterSelector  # type: ignore[attr-defined]
+    models_mod.PointStruct = PointStruct  # type: ignore[attr-defined]
+    return qdrant_mod, models_mod, created_clients
+
+
+def test_qdrant_retriever_idempotent_init_dual_modes_and_strict_filter(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    qdrant_mod, models_mod, created_clients = _build_fake_qdrant_modules()
+    fake_imports = {
+        "qdrant_client": qdrant_mod,
+        "qdrant_client.models": models_mod,
+    }
+    monkeypatch.setattr(
+        "extensions.rag.engines.importlib.import_module",
+        lambda name: fake_imports[name],
+    )
+
+    # 1. 远程 URL + API Key 模式初始化与幂等建表/建索引
+    remote_cfg = RAGConfig(
+        backend="qdrant",
+        qdrant_url="http://qdrant:6333",
+        qdrant_api_key="api-key-123",
+        qdrant_collection="kb_main",
+        embedding_dims=64,
+    )
+    retriever = QdrantRetriever.from_config(remote_cfg)
+    client = created_clients[-1]
+
+    assert retriever.mode == "remote_url"
+    assert client.init_kwargs == {"url": "http://qdrant:6333", "api_key": "api-key-123"}
+    assert len(client.create_collection_calls) == 1
+    assert client.payload_index_calls == [
+        ("kb_main", "tenant_id", "keyword"),
+        ("kb_main", "allowed_roles", "keyword"),
+    ]
+
+    # 再次调用 ensure_collection_and_indexes 幂等：绝不重复建表
+    retriever.ensure_collection_and_indexes()
+    assert len(client.create_collection_calls) == 1
+
+    # 2. 校验 Filter 构造必须同时强制约束 tenant_id 与 allowed_roles
+    ctx_a = RuntimeContext(user_id="alice", roles=("user", "analyst"), tenant_id="tenant_a")
+    flt = retriever.build_search_filter(ctx_a)
+    assert len(flt.must) == 2
+    assert flt.must[0].key == "tenant_id"
+    assert flt.must[0].match.value == "tenant_a"
+    assert flt.must[1].key == "allowed_roles"
+    assert flt.must[1].match.any == ["*", "user", "analyst"]
+
+    # 3. 与 HybridRAGPipeline 联合执行写入、RRF 检索与跨租户/越权隔离
+    pipeline = HybridRAGPipeline(
+        sparse_retriever=PurePythonBM25Retriever(),
+        dense_retriever=retriever,
+        reranker=LexicalOverlapReranker(),
+        config=remote_cfg,
+    )
+    _seed_sample_chunks(pipeline)
+
+    res_user = pipeline.search("退款", ctx_a, top_k=5)
+    assert {h.doc_id for h in res_user.hits} == {"doc_public_refund", "doc_user_sla"}
+    assert client.last_query_filter is not None
+    assert client.last_query_filter.must[0].match.value == "tenant_a"
+
+    # 删除文档同样带 tenant_id 过滤
+    pipeline.delete_document("tenant_a", "doc_user_sla")
+    assert client.last_delete_filter is not None
+    assert client.last_delete_filter.must[0].match.value == "tenant_a"
+
+    retriever.close()
+    assert client.closed is True
+
+    # 4. 本地嵌入式 QDRANT_PATH 模式：自动建目录并以 path 参数初始化客户端
+    local_qdrant_dir = tmp_path / "local_qdrant_store"
+    local_cfg = RAGConfig(
+        backend="qdrant",
+        qdrant_path=str(local_qdrant_dir),
+        qdrant_collection="kb_local",
+    )
+    local_retriever = QdrantRetriever.from_config(local_cfg)
+    local_client = created_clients[-1]
+    assert local_retriever.mode == "local_path"
+    assert local_qdrant_dir.is_dir()
+    assert local_client.init_kwargs == {"path": str(local_qdrant_dir.resolve())}
+    local_retriever.close()
+
+
+def test_qdrant_retriever_raises_clear_dependency_error_and_supports_memory_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def raise_missing(name: str):
@@ -277,8 +532,19 @@ def test_qdrant_retriever_raises_clear_dependency_error_when_missing(
 
     monkeypatch.setattr("extensions.rag.engines.importlib.import_module", raise_missing)
     with pytest.raises(RAGDependencyError) as exc_info:
-        QdrantDenseRetriever()
+        QdrantRetriever()
     assert "uv sync --extra rag" in str(exc_info.value)
+
+    # 开启 fallback_to_memory=True 时，优雅降级为纯 Python 内存检索且不崩溃
+    degraded_pipeline = create_rag_pipeline(
+        RAGConfig(backend="qdrant", fallback_to_memory=True)
+    )
+    assert isinstance(degraded_pipeline.dense_retriever, InMemoryVectorRetriever)
+    _seed_sample_chunks(degraded_pipeline)
+    ctx_guest = RuntimeContext(user_id="g1", roles=("guest",), tenant_id="tenant_a")
+    assert [h.doc_id for h in degraded_pipeline.search("退款", ctx_guest).hits] == [
+        "doc_public_refund"
+    ]
 
 
 @pytest.mark.asyncio
@@ -287,6 +553,7 @@ async def test_loader_loads_rag_and_gracefully_skips_missing_qdrant(
 ) -> None:
     # 1. 默认纯 Python memory 模式零重依赖直接加载并注册 search_knowledge_base
     monkeypatch.setenv("RAG_BACKEND", "memory")
+    monkeypatch.delenv("RAG_FALLBACK_TO_MEMORY", raising=False)
     reg = ToolRegistry()
     manager = load_enabled_extensions(Settings(enabled_extensions="rag"), reg)
     assert manager.loaded_names == ["rag"]
@@ -299,6 +566,7 @@ async def test_loader_loads_rag_and_gracefully_skips_missing_qdrant(
 
     # 2. 切到 qdrant 后端但未安装 qdrant_client 时，loader 安全降级不崩溃
     monkeypatch.setenv("RAG_BACKEND", "qdrant")
+    monkeypatch.setenv("RAG_FALLBACK_TO_MEMORY", "false")
     monkeypatch.setattr(
         "extensions.rag.engines.importlib.import_module",
         lambda name: (_ for _ in ()).throw(
