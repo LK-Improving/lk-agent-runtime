@@ -1,0 +1,36 @@
+# Python 字节码与缓存
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 环境变量与本地密钥（保留模板）
+.env
+.env.*
+!.env.example
+
+# 本地运行时数据与数据库（保留空目录占位）
+data/*
+!data/.gitkeep
+*.db
+*.sqlite
+*.sqlite3
+
+# 测试与静态检查缓存
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# 编辑器与系统临时文件
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
