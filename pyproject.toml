@@ -2,7 +2,7 @@
 name = "lk-agent-runtime"
 version = "0.2.0"
 description = "Production-grade, lightweight, modular Python AI Agent runtime with self-built graph engine."
-readme = "ARCHITECTURE.md"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "openai>=1.50.0,<3.36.0",
