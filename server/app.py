@@ -18,7 +18,9 @@ from domain.graphs.sample_graph import build_sample_graph
 from server.chat import router as chat_router
 from server.dependencies import ServiceContainer
 from server.middleware import (
+    BaseSessionCancelManager,
     BaseSessionLockManager,
+    InMemorySessionCancelManager,
     InMemorySessionLockManager,
     SessionConcurrencyLockMiddleware,
 )
@@ -32,6 +34,7 @@ def create_app(
     checkpoint_store: BaseCheckpointStore | None = None,
     tracer: Tracer | None = None,
     lock_manager: BaseSessionLockManager | None = None,
+    cancel_manager: BaseSessionCancelManager | None = None,
     llm_client: LLMClient | None = None,
     files_store: Any = None,
     auto_create_tables: bool = False,
@@ -43,6 +46,7 @@ def create_app(
     store = checkpoint_store or create_checkpoint_store(effective_settings)
     obs_tracer = tracer or create_tracer(effective_settings)
     session_locks = lock_manager or InMemorySessionLockManager()
+    session_cancels = cancel_manager or InMemorySessionCancelManager()
 
     # 按需安全加载 extensions/（即使整个 extensions/ 目录被裁剪删除也不影响主服务运行）
     extension_manager: Any = None
@@ -85,6 +89,7 @@ def create_app(
         tracer=obs_tracer,
         engine=engine,
         lock_manager=session_locks,
+        cancel_manager=session_cancels,
         extension_manager=extension_manager,
     )
 

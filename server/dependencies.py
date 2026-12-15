@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
@@ -12,7 +12,11 @@ from core.engine import GraphEngine
 from core.llm import LLMClient
 from core.observability import Tracer
 from core.prompts import PromptManager
-from server.middleware import BaseSessionLockManager
+from server.middleware import (
+    BaseSessionCancelManager,
+    BaseSessionLockManager,
+    InMemorySessionCancelManager,
+)
 
 
 @dataclass
@@ -26,6 +30,7 @@ class ServiceContainer:
     tracer: Tracer
     engine: GraphEngine
     lock_manager: BaseSessionLockManager
+    cancel_manager: BaseSessionCancelManager = field(default_factory=InMemorySessionCancelManager)
     extension_manager: Any = None
 
 

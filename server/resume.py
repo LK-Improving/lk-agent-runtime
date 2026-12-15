@@ -109,17 +109,23 @@ async def resume_approval(
         )
 
     if body.stream:
+        cancel_event = container.cancel_manager.register(session_id)
+
         async def sse_resume_stream() -> AsyncGenerator[str, None]:
-            async for event in container.engine.aresume(
-                state,
-                reviewer_ctx,
-                approved=body.approved,
-                approval_id=pending.approval_id,
-                comment=body.comment,
-                edited_arguments=body.edited_arguments,
-                max_steps=body.max_steps,
-            ):
-                yield event.to_sse()
+            try:
+                async for event in container.engine.aresume(
+                    state,
+                    reviewer_ctx,
+                    approved=body.approved,
+                    approval_id=pending.approval_id,
+                    comment=body.comment,
+                    edited_arguments=body.edited_arguments,
+                    max_steps=body.max_steps,
+                    cancel_event=cancel_event,
+                ):
+                    yield event.to_sse()
+            finally:
+                container.cancel_manager.unregister(session_id, cancel_event)
 
         return StreamingResponse(
             sse_resume_stream(),
@@ -135,19 +141,24 @@ async def resume_approval(
 
     last_trace_id = reviewer_ctx.trace_id
     last_status = "completed"
-    async for event in container.engine.aresume(
-        state,
-        reviewer_ctx,
-        approved=body.approved,
-        approval_id=pending.approval_id,
-        comment=body.comment,
-        edited_arguments=body.edited_arguments,
-        max_steps=body.max_steps,
-    ):
-        if event.trace_id:
-            last_trace_id = event.trace_id
-        if event.type.value == "run_end":
-            last_status = str(event.data.get("status", last_status))
+    cancel_event = container.cancel_manager.register(session_id)
+    try:
+        async for event in container.engine.aresume(
+            state,
+            reviewer_ctx,
+            approved=body.approved,
+            approval_id=pending.approval_id,
+            comment=body.comment,
+            edited_arguments=body.edited_arguments,
+            max_steps=body.max_steps,
+            cancel_event=cancel_event,
+        ):
+            if event.trace_id:
+                last_trace_id = event.trace_id
+            if event.type.value == "run_end":
+                last_status = str(event.data.get("status", last_status))
+    finally:
+        container.cancel_manager.unregister(session_id, cancel_event)
 
     return ResumeSyncResponse(
         session_id=session_id,

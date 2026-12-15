@@ -85,6 +85,55 @@ class InMemorySessionLockManager(BaseSessionLockManager):
         return sorted(self._active)
 
 
+class BaseSessionCancelManager(ABC):
+    """同会话在途执行取消信号管理器抽象（默认单机内存实现，多副本可替换为 Redis Pub/Sub）。"""
+
+    @abstractmethod
+    def register(self, session_id: str) -> asyncio.Event:
+        """为即将执行的会话注册一个新的取消事件。"""
+
+    @abstractmethod
+    def cancel(self, session_id: str) -> bool:
+        """向指定会话的在途执行发送取消信号；无在途任务返回 False。"""
+
+    @abstractmethod
+    def unregister(self, session_id: str, event: asyncio.Event | None = None) -> None:
+        """执行结束或断开时清理该会话的取消事件。"""
+
+    @abstractmethod
+    def active_sessions(self) -> list[str]:
+        """返回当前处于可取消运行中的会话 ID 列表。"""
+
+
+class InMemorySessionCancelManager(BaseSessionCancelManager):
+    """基于 asyncio.Event 的单机同会话在途任务取消管理器。"""
+
+    def __init__(self) -> None:
+        self._events: dict[str, asyncio.Event] = {}
+
+    def register(self, session_id: str) -> asyncio.Event:
+        ev = asyncio.Event()
+        self._events[session_id] = ev
+        return ev
+
+    def cancel(self, session_id: str) -> bool:
+        ev = self._events.get(session_id)
+        if ev is None:
+            return False
+        ev.set()
+        return True
+
+    def unregister(self, session_id: str, event: asyncio.Event | None = None) -> None:
+        current = self._events.get(session_id)
+        if current is None:
+            return
+        if event is None or current is event:
+            self._events.pop(session_id, None)
+
+    def active_sessions(self) -> list[str]:
+        return sorted(self._events.keys())
+
+
 class SessionConcurrencyLockMiddleware:
     """纯 ASGI 同会话并发锁中间件。
 

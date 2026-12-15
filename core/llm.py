@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from openai import AsyncOpenAI
@@ -55,6 +55,12 @@ class LLMStreamChunk(BaseModel):
     response: LLMResponse | None = None
 
 
+MockLLMHandler = Callable[
+    [list[dict[str, Any]], list[dict[str, Any]] | None],
+    AsyncIterator[LLMStreamChunk],
+]
+
+
 def _safe_parse_json_dict(raw: str) -> dict[str, Any]:
     if not raw or not raw.strip():
         return {}
@@ -78,6 +84,7 @@ class LLMClient:
         timeout: float = 60.0,
         max_retries: int = 2,
         mock_mode: bool = False,
+        mock_handler: MockLLMHandler | None = None,
     ) -> None:
         self.api_key = api_key
         self.base_url = base_url
@@ -86,10 +93,17 @@ class LLMClient:
         self.timeout = timeout
         self.max_retries = max_retries
         self.mock_mode = mock_mode
+        self._mock_handler = mock_handler
         self._client: AsyncOpenAI | None = None
 
     @classmethod
-    def from_settings(cls, settings: Settings, *, mock_mode: bool | None = None) -> LLMClient:
+    def from_settings(
+        cls,
+        settings: Settings,
+        *,
+        mock_mode: bool | None = None,
+        mock_handler: MockLLMHandler | None = None,
+    ) -> LLMClient:
         return cls(
             api_key=settings.llm_api_key,
             base_url=settings.llm_base_url,
@@ -98,6 +112,7 @@ class LLMClient:
             timeout=settings.llm_timeout_seconds,
             max_retries=settings.llm_max_retries,
             mock_mode=settings.llm_mock_mode if mock_mode is None else mock_mode,
+            mock_handler=mock_handler,
         )
 
     def _get_client(self) -> AsyncOpenAI:
@@ -126,6 +141,10 @@ class LLMClient:
     ) -> AsyncGenerator[LLMStreamChunk, None]:
         """流式对话接口。当 tools 为 None 或空列表时，绝不向 API 发送 tools 字段（支持熔断兜底）。"""
         if self.mock_mode:
+            if self._mock_handler is not None:
+                async for chunk in self._mock_handler(messages, tools):
+                    yield chunk
+                return
             async for chunk in self._stream_mock(messages=messages, tools=tools):
                 yield chunk
             return
@@ -238,26 +257,39 @@ class LLMClient:
     # ------------------------------------------------------------------
     # 本地零依赖流式 Mock 后端（仅在 LLM_MOCK_MODE=true / --mock 时启用）
     # ------------------------------------------------------------------
-    async def _stream_text_mock(
-        self,
+    @staticmethod
+    async def stream_text_chunks(
         text: str,
         *,
+        chunk_size: int = 6,
+        delay: float = 0.01,
         finish_reason: str = "stop",
+        model: str = "mock-llm",
     ) -> AsyncGenerator[LLMStreamChunk, None]:
-        chunk_size = 6
+        """确定性流式分块文本输出工具（可供通用内核与 domain 层 Mock 处理器复用）。"""
         for i in range(0, len(text), chunk_size):
             piece = text[i : i + chunk_size]
             yield LLMStreamChunk(type="text_delta", delta=piece)
-            await asyncio.sleep(0.01)
+            if delay > 0:
+                await asyncio.sleep(delay)
         yield LLMStreamChunk(
             type="done",
             response=LLMResponse(
                 content=text,
                 tool_calls=[],
                 finish_reason=finish_reason,
-                model="mock-llm",
+                model=model,
             ),
         )
+
+    async def _stream_text_mock(
+        self,
+        text: str,
+        *,
+        finish_reason: str = "stop",
+    ) -> AsyncGenerator[LLMStreamChunk, None]:
+        async for chunk in self.stream_text_chunks(text, finish_reason=finish_reason):
+            yield chunk
 
     async def _stream_mock(
         self,
@@ -295,6 +327,13 @@ class LLMClient:
                 f"建议缩小查询范围或调整 ENGINE_MAX_STEPS 后重试。"
             )
             async for chunk in self._stream_text_mock(summary_text):
+                yield chunk
+            return
+
+        # 2. 暂停后直接续跑的通用接续响应
+        if "请紧接上一条已暂停的未完成回复继续输出剩余内容" in user_text:
+            continuation = "\n[Mock 续跑完成] 已基于暂停前保存的上下文继续输出剩余内容。"
+            async for chunk in self._stream_text_mock(continuation):
                 yield chunk
             return
 

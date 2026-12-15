@@ -4,7 +4,7 @@ import asyncio
 import json
 import uuid
 from abc import ABC, abstractmethod
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -350,6 +350,15 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
             self._engine,
             expire_on_commit=False,
         )
+        self._last_ts: datetime | None = None
+
+    def _next_utc_now(self) -> datetime:
+        """保证同一进程内连续写入的 Checkpoint 时间戳严格单调递增，避免同微秒排序抖动。"""
+        now = _utc_now()
+        if self._last_ts is not None and now <= self._last_ts:
+            now = self._last_ts + timedelta(microseconds=1)
+        self._last_ts = now
+        return now
 
     async def initialize(self, *, auto_create_tables: bool = False) -> None:
         if auto_create_tables or ":memory:" in self.database_url:
@@ -411,7 +420,7 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
         ckpt_id = _new_checkpoint_id()
         parent_id = parent_checkpoint_id or state.last_checkpoint_id
         state.last_checkpoint_id = ckpt_id
-        now = _utc_now()
+        now = self._next_utc_now()
 
         orm = CheckpointORM(
             checkpoint_id=ckpt_id,
