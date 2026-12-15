@@ -21,6 +21,7 @@ class EventType(StrEnum):
     PERMISSION_DENIED = "permission_denied"
     APPROVAL_REQUIRED = "approval_required"
     APPROVAL_RESOLVED = "approval_resolved"
+    RUN_PAUSED = "run_paused"
     MAX_STEPS_FALLBACK = "max_steps_fallback"
     ERROR = "error"
     RUN_END = "run_end"

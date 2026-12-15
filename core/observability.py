@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import logging
@@ -134,6 +135,7 @@ class LocalLogExporter(BaseSpanExporter):
             EventType.PERMISSION_DENIED,
             EventType.MAX_STEPS_FALLBACK,
             EventType.APPROVAL_REQUIRED,
+            EventType.RUN_PAUSED,
         }:
             self._logger.warning(line)
         else:
@@ -281,6 +283,10 @@ class Tracer:
         )
         try:
             yield span_obj
+        except asyncio.CancelledError:
+            span_obj.finish(status="interrupted", error="CancelledError")
+            self._safe_export_span(span_obj)
+            raise
         except Exception as exc:
             span_obj.finish(status="error", error=f"{type(exc).__name__}: {exc}")
             self._safe_export_span(span_obj)

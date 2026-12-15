@@ -96,6 +96,17 @@ class PendingApproval(BaseModel):
     created_at: float = Field(default_factory=time.time)
 
 
+class PausedState(BaseModel):
+    """用户主动暂停或客户端断流时持久化的断点上下文，用于无损续跑。"""
+
+    node: str
+    reason: str = "user_cancelled"
+    partial_text: str = ""
+    remaining_tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    step_count: int = 0
+    paused_at: float = Field(default_factory=time.time)
+
+
 class AgentState(BaseModel):
     """图编排执行状态、多轮对话消息历史与中断挂起上下文。"""
 
@@ -106,6 +117,7 @@ class AgentState(BaseModel):
     final_answer: str = ""
     terminated_reason: str | None = None
     pending_approval: PendingApproval | None = None
+    paused_state: PausedState | None = None
     last_checkpoint_id: str | None = None
     data: dict[str, Any] = Field(default_factory=dict)
 
@@ -114,8 +126,11 @@ class AgentState(BaseModel):
         self.current_node = None
         self.final_answer = ""
         self.terminated_reason = None
+        self.paused_state = None
         self.total_turns += 1
         self.data.pop("needs_continue", None)
+        self.data.pop("resume_mode", None)
+        self.data.pop("resume_partial_text", None)
 
     def add_user_message(self, content: str) -> None:
         self.messages.append({"role": "user", "content": content})
@@ -148,6 +163,7 @@ class AgentState(BaseModel):
         self.final_answer = ""
         self.terminated_reason = None
         self.pending_approval = None
+        self.paused_state = None
         self.last_checkpoint_id = None
         self.data.clear()
 
@@ -162,6 +178,12 @@ class AgentState(BaseModel):
             "has_pending_approval": self.pending_approval is not None,
             "pending_approval_id": (
                 self.pending_approval.approval_id if self.pending_approval else None
+            ),
+            "is_paused": self.paused_state is not None,
+            "paused_node": self.paused_state.node if self.paused_state else None,
+            "paused_partial_text": self.paused_state.partial_text if self.paused_state else "",
+            "paused_remaining_tool_calls": (
+                len(self.paused_state.remaining_tool_calls) if self.paused_state else 0
             ),
             "data": dict(self.data),
         }

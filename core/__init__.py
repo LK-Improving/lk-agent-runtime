@@ -9,7 +9,7 @@ from core.checkpoint import (
     SQLAlchemyCheckpointStore,
     create_checkpoint_store,
 )
-from core.context import AgentState, PendingApproval, RuntimeContext
+from core.context import AgentState, PausedState, PendingApproval, RuntimeContext
 from core.engine import (
     END,
     AfterRunHook,
@@ -20,7 +20,14 @@ from core.engine import (
     StateGraph,
 )
 from core.events import AgentEvent, EventType
-from core.llm import LLMClient, LLMConfigError, LLMResponse, LLMStreamChunk, ToolCallRequest
+from core.llm import (
+    LLMClient,
+    LLMConfigError,
+    LLMResponse,
+    LLMStreamChunk,
+    MockLLMHandler,
+    ToolCallRequest,
+)
 from core.observability import (
     BaseSpanExporter,
     JsonlFileExporter,
@@ -65,6 +72,8 @@ __all__ = [
     "LLMStreamChunk",
     "LocalLogExporter",
     "MemoryCheckpointStore",
+    "MockLLMHandler",
+    "PausedState",
     "PendingApproval",
     "PromptDocument",
     "PromptManager",
