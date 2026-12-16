@@ -449,6 +449,15 @@ async def test_server_cancel_releases_lock_and_supports_direct_and_supplement_re
         assert conflict_resp.status_code == 409
         assert conflict_resp.json()["error"] == "SESSION_CONCURRENT_CONFLICT"
 
+        # 锁定实际写入的正文会话，不能让另一请求头或查询参数覆盖它。
+        for headers in ({"X-Session-Id": "other"}, {}):
+            conflict = await client.post(
+                "/api/v1/chat/sync?session_id=other",
+                headers=headers,
+                json={"session_id": sid, "message": "并发冲突请求"},
+            )
+            assert conflict.status_code == 409
+
         # 1b. 显式调用 POST /api/v1/sessions/{sid}/cancel 不受写锁阻塞，立即触发中断
         cancel_resp = await client.post(f"/api/v1/sessions/{sid}/cancel")
         assert cancel_resp.status_code == 200
