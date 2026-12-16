@@ -729,6 +729,12 @@ class GraphEngine:
     ) -> str | None:
         if self.checkpoint_store is None:
             return None
+        if state.pending_approval and status in {"paused", "error"}:
+            # 审批可能已提交，但调用方在收到返回值前断连。保留审批所绑定的断点，
+            # 避免取消或错误收尾追加新快照，使合法审批被最新断点校验拒绝。
+            approval = await self.checkpoint_store.get_approval(state.pending_approval.approval_id)
+            if approval is not None:
+                return approval.checkpoint_id
         record = await self.checkpoint_store.save_checkpoint(
             session_id=ctx.session_id,
             state=state,

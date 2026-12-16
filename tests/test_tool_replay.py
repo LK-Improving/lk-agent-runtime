@@ -443,3 +443,38 @@ async def test_transient_result_save_failure_preserves_tool_batch(store, monkeyp
     assert latest.state.paused_state.remaining_tool_calls[0]["name"] == "finish"
     await collect(engine.aresume_paused(latest.state, ctx))
     assert calls == ["write", "finish"]
+
+
+@pytest.mark.parametrize("interruption", [asyncio.CancelledError, OSError])
+async def test_interruption_after_saving_pending_approval_keeps_it_resolvable(
+    store, monkeypatch, interruption
+):
+    registry = ToolRegistry()
+    calls = []
+
+    @registry.register_tool(roles=["user"], requires_approval=True)
+    async def write() -> str:
+        calls.append("write")
+        return "receipt"
+
+    engine = make_engine(store, registry)
+    ctx = RuntimeContext(user_id="u", roles=("user",))
+    save = store.save_approval
+
+    async def interrupt(*args):
+        await save(*args)
+        raise interruption()
+
+    monkeypatch.setattr(store, "save_approval", interrupt)
+    stream = engine.astream(AgentState(), ctx, "go")
+    if interruption is asyncio.CancelledError:
+        with pytest.raises(asyncio.CancelledError):
+            await collect(stream)
+    else:
+        await collect(stream)
+    pending = await store.get_pending_approval(ctx.session_id)
+    latest = await store.get_latest_checkpoint(ctx.session_id)
+    assert latest.checkpoint_id == pending.checkpoint_id
+    result = await collect(engine.aresume(latest.state, ctx, approved=True))
+    assert result[-1].data["status"] == "completed"
+    assert calls == ["write"]
