@@ -8,13 +8,13 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
-from core.checkpoint import BaseCheckpointStore
+from core.checkpoint import BaseCheckpointStore, StaleCheckpointError
 from core.context import AgentState, PausedState, PendingApproval, RuntimeContext
 from core.events import AgentEvent, EventType
 from core.llm import LLMClient, LLMResponse, ToolCallRequest
 from core.observability import Tracer
 from core.prompts import PromptManager
-from core.registry import ToolRegistry
+from core.registry import ToolExecutionResult, ToolRegistry
 
 END = "__end__"
 
@@ -130,7 +130,7 @@ async def _await_with_cancel(
     op_task: asyncio.Task[_T] = asyncio.create_task(_run())
     cancel_task: asyncio.Task[bool] = asyncio.create_task(cancel_event.wait())
     try:
-        done, pending = await asyncio.wait(
+        _, pending = await asyncio.wait(
             {op_task, cancel_task},
             return_when=asyncio.FIRST_COMPLETED,
         )
@@ -140,10 +140,8 @@ async def _await_with_cancel(
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
-        if cancel_task in done and cancel_event.is_set():
-            if op_task in done:
-                with contextlib.suppress(Exception):
-                    op_task.result()
+        # 同轮完成或协程在取消清理时正常返回，均优先消费真实结果。
+        if op_task.cancelled() and cancel_event.is_set():
             return None, True
 
         return op_task.result(), False
@@ -229,6 +227,31 @@ class EngineRuntime:
         state.data["needs_continue"] = False
         return paused
 
+    async def _execute_and_record(
+        self,
+        state: AgentState,
+        ctx: RuntimeContext,
+        *,
+        node_name: str,
+        tool_call_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        remaining: list[dict[str, Any]],
+    ) -> ToolExecutionResult:
+        # 从实际开始调用起，不再假设当前工具可重试。外层节点也可能同时被取消，
+        # 必须在执行协程内写入结果，返回给等待方之前不再让出控制权。
+        self._pending_remaining_tool_calls = remaining
+        try:
+            result = await self.registry.execute_tool(tool_name, arguments, ctx)
+        except asyncio.CancelledError:
+            # 取消等待不保证后台线程或远端写入已经停止。
+            state.final_answer = f"工具 {tool_name} 执行结果未知，请人工核实后补充指令。"
+            state.add_tool_message(tool_call_id, tool_name, state.final_answer)
+            self.capture_paused_state(state, node_name=node_name, reason="tool_outcome_unknown")
+            raise
+        state.add_tool_message(tool_call_id, tool_name, result.content)
+        return result
+
     async def execute_tool_calls(
         self,
         state: AgentState,
@@ -240,9 +263,9 @@ class EngineRuntime:
         """依次执行工具调用列表：双重 RBAC 校验、HITL 审批挂起、步级快照与优雅取消。"""
         self._active_node = node_name
 
-        for idx, tc in enumerate(tool_calls):
+        self._pending_remaining_tool_calls = [tc.model_dump() for tc in tool_calls]
+        for tc in tool_calls:
             if self.is_cancelled():
-                self._pending_remaining_tool_calls = [rem.model_dump() for rem in tool_calls[idx:]]
                 self.capture_paused_state(state, node_name=node_name, reason="user_cancelled")
                 return
 
@@ -258,10 +281,10 @@ class EngineRuntime:
                 node=node_name,
             )
 
+            remaining = self._pending_remaining_tool_calls[1:]
             spec = self.registry.get_tool(tc.name)
             # 若工具已授权且要求人工审批，挂起执行并等待 /api/v1/resume（或 CLI /approve）恢复
             if spec is not None and spec.is_allowed(ctx) and spec.requires_approval:
-                remaining = [rem.model_dump() for rem in tool_calls[idx + 1 :]]
                 state.pending_approval = PendingApproval(
                     session_id=ctx.session_id,
                     trace_id=ctx.trace_id,
@@ -277,9 +300,6 @@ class EngineRuntime:
                 state.data["needs_continue"] = False
                 return
 
-            # 记录包含当前工具在内的待执行列表，便于在途中被取消时无损恢复
-            self._pending_remaining_tool_calls = [rem.model_dump() for rem in tool_calls[idx:]]
-
             # 第二重 RBAC 强校验 + 可信 ctx 注入 + Span 追踪 + 外部取消感知
             async with self.tracer.span(
                 f"tool:{tc.name}",
@@ -290,7 +310,15 @@ class EngineRuntime:
             ) as tool_span:
                 try:
                     exec_result, cancelled = await _await_with_cancel(
-                        self.registry.execute_tool(tc.name, tc.arguments, ctx),
+                        self._execute_and_record(
+                            state,
+                            ctx,
+                            node_name=node_name,
+                            tool_call_id=tc.id,
+                            tool_name=tc.name,
+                            arguments=tc.arguments,
+                            remaining=remaining,
+                        ),
                         self.cancel_event,
                     )
                 except asyncio.CancelledError:
@@ -305,7 +333,8 @@ class EngineRuntime:
 
                 if cancelled:
                     tool_span.status = "interrupted"
-                    self.capture_paused_state(state, node_name=node_name, reason="user_cancelled")
+                    if state.paused_state is None:
+                        self.capture_paused_state(state, node_name=node_name, reason="user_cancelled")
                     return
 
                 assert exec_result is not None
@@ -316,11 +345,6 @@ class EngineRuntime:
                 elif not exec_result.ok:
                     tool_span.status = "error"
                     tool_span.error = exec_result.error_code
-
-            # 当前工具已完成，将剩余待执行列表推进至 idx + 1
-            self._pending_remaining_tool_calls = [
-                rem.model_dump() for rem in tool_calls[idx + 1 :]
-            ]
 
             if exec_result.permission_denied:
                 yield AgentEvent(
@@ -337,13 +361,6 @@ class EngineRuntime:
                     session_id=ctx.session_id,
                     node=node_name,
                 )
-
-            # 先将已完成工具结果安全写入 AgentState，再落盘步级快照并向外发射 TOOL_RESULT
-            state.add_tool_message(
-                tool_call_id=tc.id,
-                name=tc.name,
-                content=exec_result.content,
-            )
 
             step_ckpt_id: str | None = None
             if self.step_checkpoint_callback is not None:
@@ -660,6 +677,8 @@ class GraphEngine:
         self.max_steps = max_steps
         self.fallback_prompt_name = fallback_prompt_name
         self.checkpoint_store = checkpoint_store
+        # 未配置存储时，仅本引擎发出的未决审批可以恢复。
+        self._local_pending_approvals: set[str] = set()
         self.tracer = tracer or Tracer(enabled=False)
         self._before_run_hooks: list[BeforeRunHook] = list(before_run_hooks or ())
         self._after_run_hooks: list[AfterRunHook] = list(after_run_hooks or ())
@@ -710,6 +729,12 @@ class GraphEngine:
     ) -> str | None:
         if self.checkpoint_store is None:
             return None
+        if state.pending_approval and status in {"paused", "error"}:
+            # 审批可能已提交，但调用方在收到返回值前断连。保留审批所绑定的断点，
+            # 避免取消或错误收尾追加新快照，使合法审批被最新断点校验拒绝。
+            approval = await self.checkpoint_store.get_approval(state.pending_approval.approval_id)
+            if approval is not None:
+                return approval.checkpoint_id
         record = await self.checkpoint_store.save_checkpoint(
             session_id=ctx.session_id,
             state=state,
@@ -914,6 +939,8 @@ class GraphEngine:
         )
         if self.checkpoint_store is not None and ckpt_id is not None:
             await self.checkpoint_store.save_approval(pending, ckpt_id)
+        elif self.checkpoint_store is None:
+            self._local_pending_approvals.add(pending.approval_id)
 
         yield self._emit(
             AgentEvent(
@@ -953,6 +980,8 @@ class GraphEngine:
         state: AgentState,
         ctx: RuntimeContext,
         run_start_ts: float,
+        *,
+        reuse_checkpoint: bool = False,
     ) -> AsyncGenerator[AgentEvent, None]:
         """将用户主动暂停状态安全落盘为 status='paused' 的 Checkpoint 并发送暂停收尾事件。"""
         paused = state.paused_state
@@ -967,7 +996,7 @@ class GraphEngine:
 
         state.current_node = paused.node
         state.terminated_reason = "paused"
-        ckpt_id = await asyncio.shield(
+        ckpt_id = state.last_checkpoint_id if reuse_checkpoint else await asyncio.shield(
             self._persist_checkpoint(
                 state,
                 ctx,
@@ -1183,9 +1212,15 @@ class GraphEngine:
                     node_gen = node_fn(state, turn_ctx, active_runtime)
                     try:
                         while True:
+                            # 工具批次内部已监听取消。避免外层同时取消节点，截断已完成
+                            # 工具的步级快照和 TOOL_RESULT。尚未开始的调用仍可立即暂停。
+                            tool_wait = (
+                                active_runtime._pending_remaining_tool_calls
+                                and not active_runtime.is_cancelled()
+                            )
                             has_ev, event, was_cancelled = await _anext_with_cancel(
                                 node_gen,
-                                cancel_event,
+                                None if tool_wait else cancel_event,
                             )
                             if was_cancelled:
                                 node_span.status = "interrupted"
@@ -1465,6 +1500,46 @@ class GraphEngine:
         run_start_ts = time.perf_counter()
         effective_max_steps = max_steps if max_steps is not None else self.max_steps
         turn_ctx = ctx.with_new_trace()
+        if paused.reason == "tool_outcome_unknown" and not has_supplement:
+            # 不将结果未知的写入交回模型自动重试，也不执行依赖它的后续工具。
+            async for event in self._handle_user_pause(
+                state, turn_ctx, run_start_ts, reuse_checkpoint=True
+            ):
+                yield event
+            return
+
+        if self.checkpoint_store is not None and state.last_checkpoint_id:
+            # 在工具启动前原子占用旧断点。若进程在下一次落盘前退出，不重放该批写入。
+            recovery = state.model_copy(deep=True)
+            if paused.remaining_tool_calls:
+                recovery.paused_state.reason = "tool_outcome_unknown"
+                recovery.final_answer = "待办工具执行结果未知，请人工核实后补充指令。"
+            try:
+                claim = await self.checkpoint_store.save_checkpoint(
+                    ctx.session_id,
+                    recovery,
+                    turn_ctx,
+                    graph_name=self.graph.name,
+                    status="paused",
+                    require_latest=True,
+                    metadata={"checkpoint_trigger": "resume_paused"},
+                )
+            except StaleCheckpointError as exc:
+                error = {"code": type(exc).__name__, "message": str(exc), "recoverable": False}
+                for kind, data in (
+                    (EventType.ERROR, error),
+                    (EventType.RUN_END, {"status": "error", "checkpoint_id": None}),
+                ):
+                    yield self._emit(
+                        AgentEvent(
+                            type=kind,
+                            data=data,
+                            trace_id=turn_ctx.trace_id,
+                            session_id=ctx.session_id,
+                        )
+                    )
+                return
+            state.last_checkpoint_id = claim.checkpoint_id
 
         # 清理暂停标记并保留所有已完成的消息与工具结果，重置本轮步数预算
         state.paused_state = None
@@ -1685,14 +1760,22 @@ class GraphEngine:
                 )
             )
 
+            # 只有本次成功转换 pending 才能继续。审批决定与工具结果分别记录。
+            decision_recorded = False
             try:
                 if self.checkpoint_store is not None:
-                    await self.checkpoint_store.resolve_approval(
+                    record = await self.checkpoint_store.resolve_approval(
                         pending.approval_id,
                         status=decision,
                         reviewer_id=turn_ctx.user_id,
                         comment=comment,
                     )
+                    decision_recorded = record is not None and record.status == decision
+                elif pending.approval_id in self._local_pending_approvals:
+                    self._local_pending_approvals.remove(pending.approval_id)
+                    decision_recorded = True
+                if not decision_recorded:
+                    raise ValueError(f"审批 '{pending.approval_id}' 不存在或已处理，无法再次恢复。")
 
                 yield self._emit(
                     AgentEvent(
@@ -1727,12 +1810,34 @@ class GraphEngine:
                         trace_id=turn_ctx.trace_id,
                         session_id=turn_ctx.session_id,
                         attributes={"approved_by": turn_ctx.user_id},
-                    ):
-                        exec_result = await self.registry.execute_tool(
-                            pending.tool_name,
-                            final_args,
-                            turn_ctx,
+                    ) as tool_span:
+                        exec_result, cancelled = await _await_with_cancel(
+                            runtime._execute_and_record(
+                                state,
+                                turn_ctx,
+                                node_name=pending.node,
+                                tool_call_id=pending.tool_call_id,
+                                tool_name=pending.tool_name,
+                                arguments=final_args,
+                                remaining=list(pending.remaining_tool_calls),
+                            ),
+                            cancel_event,
                         )
+                        if cancelled:
+                            tool_span.status = "interrupted"
+                    if cancelled:
+                        resume_span.status = "interrupted"
+                        if state.paused_state is None:
+                            # 审批已处理，但调用尚未开始，不能把它重新排入审批队列。
+                            state.add_tool_message(
+                                pending.tool_call_id, pending.tool_name, "审批后已取消，未执行工具。"
+                            )
+                            runtime._pending_remaining_tool_calls = list(pending.remaining_tool_calls)
+                            runtime.capture_paused_state(state, node_name=pending.node)
+                        async for event in self._handle_user_pause(state, turn_ctx, run_start_ts):
+                            yield event
+                        return
+                    assert exec_result is not None
                     if exec_result.permission_denied:
                         yield self._emit(
                             AgentEvent(
@@ -1750,11 +1855,6 @@ class GraphEngine:
                                 node=pending.node,
                             )
                         )
-                    state.add_tool_message(
-                        tool_call_id=pending.tool_call_id,
-                        name=pending.tool_name,
-                        content=exec_result.content,
-                    )
                     step_ckpt_id = await self._persist_checkpoint(
                         state,
                         turn_ctx,
@@ -1787,6 +1887,7 @@ class GraphEngine:
                         )
                     )
                 else:
+                    runtime._pending_remaining_tool_calls = list(pending.remaining_tool_calls)
                     reason_suffix = f" 原因：{comment}" if comment else ""
                     reject_msg = (
                         f"人工审批已拒绝执行工具 '{pending.tool_name}'"
@@ -1877,6 +1978,8 @@ class GraphEngine:
                 resume_span.attributes["terminated_reason"] = state.terminated_reason
             except asyncio.CancelledError:
                 resume_span.status = "interrupted"
+                if not decision_recorded:
+                    raise
                 resume_span.attributes["terminated_reason"] = "paused"
                 await self._persist_cancelled_pause(
                     state,
@@ -1886,15 +1989,26 @@ class GraphEngine:
                 )
                 raise
             except Exception as exc:
-                state.terminated_reason = "error"
                 resume_span.status = "error"
                 resume_span.error = f"{type(exc).__name__}: {exc}"
-                ckpt_id = await self._persist_checkpoint(
-                    state,
-                    turn_ctx,
-                    status="error",
-                    metadata={"error": str(exc), "resumed": True},
-                )
+                # 竞争失败的请求可能持有旧快照，禁止用它覆盖最新断点。
+                ckpt_id = None
+                if decision_recorded:
+                    if runtime._pending_remaining_tool_calls and not state.pending_approval:
+                        # 当前结果已入消息历史，步级写入失败时保留尚未执行的同批工具。
+                        runtime.capture_paused_state(
+                            state, node_name=pending.node, reason="checkpoint_failed"
+                        )
+                        async for event in self._handle_user_pause(state, turn_ctx, run_start_ts):
+                            yield event
+                        return
+                    state.terminated_reason = "error"
+                    ckpt_id = await self._persist_checkpoint(
+                        state,
+                        turn_ctx,
+                        status="error",
+                        metadata={"error": str(exc), "resumed": True},
+                    )
                 yield self._emit(
                     AgentEvent(
                         type=EventType.ERROR,
