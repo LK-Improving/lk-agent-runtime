@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
-from core.checkpoint import BaseCheckpointStore
+from core.checkpoint import BaseCheckpointStore, StaleCheckpointError
 from core.context import AgentState, PausedState, PendingApproval, RuntimeContext
 from core.events import AgentEvent, EventType
 from core.llm import LLMClient, LLMResponse, ToolCallRequest
@@ -974,6 +974,8 @@ class GraphEngine:
         state: AgentState,
         ctx: RuntimeContext,
         run_start_ts: float,
+        *,
+        reuse_checkpoint: bool = False,
     ) -> AsyncGenerator[AgentEvent, None]:
         """将用户主动暂停状态安全落盘为 status='paused' 的 Checkpoint 并发送暂停收尾事件。"""
         paused = state.paused_state
@@ -988,7 +990,7 @@ class GraphEngine:
 
         state.current_node = paused.node
         state.terminated_reason = "paused"
-        ckpt_id = await asyncio.shield(
+        ckpt_id = state.last_checkpoint_id if reuse_checkpoint else await asyncio.shield(
             self._persist_checkpoint(
                 state,
                 ctx,
@@ -1494,9 +1496,44 @@ class GraphEngine:
         turn_ctx = ctx.with_new_trace()
         if paused.reason == "tool_outcome_unknown" and not has_supplement:
             # 不将结果未知的写入交回模型自动重试，也不执行依赖它的后续工具。
-            async for event in self._handle_user_pause(state, turn_ctx, run_start_ts):
+            async for event in self._handle_user_pause(
+                state, turn_ctx, run_start_ts, reuse_checkpoint=True
+            ):
                 yield event
             return
+
+        if self.checkpoint_store is not None and state.last_checkpoint_id:
+            # 在工具启动前原子占用旧断点。若进程在下一次落盘前退出，不重放该批写入。
+            recovery = state.model_copy(deep=True)
+            if paused.remaining_tool_calls:
+                recovery.paused_state.reason = "tool_outcome_unknown"
+                recovery.final_answer = "待办工具执行结果未知，请人工核实后补充指令。"
+            try:
+                claim = await self.checkpoint_store.save_checkpoint(
+                    ctx.session_id,
+                    recovery,
+                    turn_ctx,
+                    graph_name=self.graph.name,
+                    status="paused",
+                    require_latest=True,
+                    metadata={"checkpoint_trigger": "resume_paused"},
+                )
+            except StaleCheckpointError as exc:
+                error = {"code": type(exc).__name__, "message": str(exc), "recoverable": False}
+                for kind, data in (
+                    (EventType.ERROR, error),
+                    (EventType.RUN_END, {"status": "error", "checkpoint_id": None}),
+                ):
+                    yield self._emit(
+                        AgentEvent(
+                            type=kind,
+                            data=data,
+                            trace_id=turn_ctx.trace_id,
+                            session_id=ctx.session_id,
+                        )
+                    )
+                return
+            state.last_checkpoint_id = claim.checkpoint_id
 
         # 清理暂停标记并保留所有已完成的消息与工具结果，重置本轮步数预算
         state.paused_state = None
@@ -1844,6 +1881,7 @@ class GraphEngine:
                         )
                     )
                 else:
+                    runtime._pending_remaining_tool_calls = list(pending.remaining_tool_calls)
                     reason_suffix = f" 原因：{comment}" if comment else ""
                     reject_msg = (
                         f"人工审批已拒绝执行工具 '{pending.tool_name}'"
@@ -1950,6 +1988,14 @@ class GraphEngine:
                 # 竞争失败的请求可能持有旧快照，禁止用它覆盖最新断点。
                 ckpt_id = None
                 if decision_recorded:
+                    if runtime._pending_remaining_tool_calls and not state.pending_approval:
+                        # 当前结果已入消息历史，步级写入失败时保留尚未执行的同批工具。
+                        runtime.capture_paused_state(
+                            state, node_name=pending.node, reason="checkpoint_failed"
+                        )
+                        async for event in self._handle_user_pause(state, turn_ctx, run_start_ts):
+                            yield event
+                        return
                     state.terminated_reason = "error"
                     ckpt_id = await self._persist_checkpoint(
                         state,

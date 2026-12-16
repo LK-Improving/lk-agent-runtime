@@ -4,6 +4,8 @@ import asyncio
 import json
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -28,8 +30,9 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.pool import StaticPool
 
-from core.context import AgentState, PendingApproval, RuntimeContext
+from core.context import AgentState, PausedState, PendingApproval, RuntimeContext
 
 if TYPE_CHECKING:
     from config.settings import Settings
@@ -135,6 +138,37 @@ class ApprovalRecord(BaseModel):
 # ============================================================================
 # Checkpoint 存储抽象与实现
 # ============================================================================
+class StaleCheckpointError(ValueError):
+    """恢复请求指向的快照已经失效。"""
+
+
+def _recover_decision(
+    latest: CheckpointRecord, decision: ApprovalRecord | None
+) -> CheckpointRecord:
+    """审批已落盘但未保存工具结果时，仅在读取副本上恢复，保留不可变历史。"""
+    state = latest.state
+    pending = state.pending_approval
+    if not pending or (decision and decision.status == "pending"):
+        return latest
+    rejected = decision is not None and decision.status == "rejected"
+    state.pending_approval = None
+    state.terminated_reason = latest.status = "paused"
+    if rejected:
+        state.final_answer = f"工具 {pending.tool_name} 已被拒绝，未执行。"
+    elif not decision or decision.status == "expired":
+        state.final_answer = f"工具 {pending.tool_name} 审批记录缺失或已过期，请人工核实。"
+    else:
+        state.final_answer = f"工具 {pending.tool_name} 执行结果未知，请人工核实后补充指令。"
+    state.add_tool_message(pending.tool_call_id, pending.tool_name, state.final_answer)
+    state.paused_state = PausedState(
+        node=pending.node,
+        reason="approval_rejected" if rejected else "tool_outcome_unknown",
+        remaining_tool_calls=pending.remaining_tool_calls,
+        step_count=state.step_count,
+    )
+    return latest
+
+
 class BaseCheckpointStore(ABC):
     """会话状态与人工审批记录持久化抽象接口。"""
 
@@ -157,8 +191,9 @@ class BaseCheckpointStore(ABC):
         status: str,
         parent_checkpoint_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        require_latest: bool = False,
     ) -> CheckpointRecord:
-        """保存一条不可变 Checkpoint 快照并更新 state.last_checkpoint_id。"""
+        """保存快照。续跑占用断点时要求父快照仍是最新，否则抛出 StaleCheckpointError。"""
 
     @abstractmethod
     async def get_latest_checkpoint(self, session_id: str) -> CheckpointRecord | None:
@@ -224,13 +259,14 @@ class MemoryCheckpointStore(BaseCheckpointStore):
         status: str,
         parent_checkpoint_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        require_latest: bool = False,
     ) -> CheckpointRecord:
         ckpt_id = _new_checkpoint_id()
         parent_id = parent_checkpoint_id or state.last_checkpoint_id
-        state.last_checkpoint_id = ckpt_id
 
         # 深拷贝防止后续内存状态变异污染已归档快照
         state_copy = AgentState.model_validate_json(state.model_dump_json())
+        state_copy.last_checkpoint_id = ckpt_id
         record = CheckpointRecord(
             checkpoint_id=ckpt_id,
             parent_checkpoint_id=parent_id,
@@ -244,7 +280,11 @@ class MemoryCheckpointStore(BaseCheckpointStore):
             metadata=dict(metadata or {}),
         )
         async with self._lock:
-            self._checkpoints.setdefault(session_id, []).append(record)
+            items = self._checkpoints.setdefault(session_id, [])
+            if require_latest and (not items or items[-1].checkpoint_id != parent_id):
+                raise StaleCheckpointError("暂停断点已失效，请重新加载会话。")
+            items.append(record)
+            state.last_checkpoint_id = ckpt_id
         return record
 
     async def get_latest_checkpoint(self, session_id: str) -> CheckpointRecord | None:
@@ -252,10 +292,10 @@ class MemoryCheckpointStore(BaseCheckpointStore):
             items = self._checkpoints.get(session_id)
             if not items:
                 return None
-            latest = items[-1]
-            return latest.model_copy(
-                update={"state": AgentState.model_validate_json(latest.state.model_dump_json())}
-            )
+            latest = items[-1].model_copy(deep=True)
+            pending = latest.state.pending_approval
+            decision = self._approvals.get(pending.approval_id) if pending else None
+            return _recover_decision(latest, decision)
 
     async def list_checkpoints(self, session_id: str, limit: int = 20) -> list[CheckpointRecord]:
         async with self._lock:
@@ -289,8 +329,10 @@ class MemoryCheckpointStore(BaseCheckpointStore):
             status="pending",
         )
         async with self._lock:
+            if record.approval_id in self._approvals:
+                raise ValueError("审批记录已存在")
             self._approvals[record.approval_id] = record
-        return record
+        return record.model_copy(deep=True)
 
     async def get_approval(self, approval_id: str) -> ApprovalRecord | None:
         async with self._lock:
@@ -320,6 +362,9 @@ class MemoryCheckpointStore(BaseCheckpointStore):
         async with self._lock:
             rec = self._approvals.get(approval_id)
             if rec is None or rec.status != "pending":
+                return None
+            items = self._checkpoints.get(rec.session_id)
+            if not items or items[-1].checkpoint_id != rec.checkpoint_id:
                 return None
             updated = rec.model_copy(
                 update={
@@ -362,6 +407,15 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
             expire_on_commit=False,
         )
         self._last_ts: datetime | None = None
+        # 内存 SQLite 使用同一连接，另一个 Session 的关闭回滚也会影响当前事务。
+        self._connection_lock = (
+            asyncio.Lock() if isinstance(self._engine.pool, StaticPool) else None
+        )
+
+    @asynccontextmanager
+    async def _session(self) -> AsyncIterator[AsyncSession]:
+        async with self._connection_lock or nullcontext(), self._session_factory() as db:
+            yield db
 
     def _next_utc_now(self) -> datetime:
         """保证同一进程内连续写入的 Checkpoint 时间戳严格单调递增，避免同微秒排序抖动。"""
@@ -427,10 +481,10 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
         status: str,
         parent_checkpoint_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        require_latest: bool = False,
     ) -> CheckpointRecord:
         ckpt_id = _new_checkpoint_id()
         parent_id = parent_checkpoint_id or state.last_checkpoint_id
-        state.last_checkpoint_id = ckpt_id
         now = self._next_utc_now()
 
         orm = CheckpointORM(
@@ -442,14 +496,33 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
             tenant_id=ctx.tenant_id,
             status=status,
             step_count=state.step_count,
-            state_json=state.model_dump_json(),
+            state_json=state.model_copy(update={"last_checkpoint_id": ckpt_id}).model_dump_json(),
             metadata_json=json.dumps(metadata or {}, ensure_ascii=False, default=str),
             created_at=now,
         )
-        async with self._session_factory() as db:
+        async with self._session() as db:
+            if require_latest:
+                # SQLite 用无值变化的 UPDATE 取得写锁。PostgreSQL 锁住同一个父快照。
+                await db.execute(
+                    update(CheckpointORM)
+                    .where(CheckpointORM.checkpoint_id == parent_id)
+                    .values(status=CheckpointORM.status)
+                )
+                if not parent_id or await db.scalar(self._latest_id(session_id)) != parent_id:
+                    raise StaleCheckpointError("暂停断点已失效，请重新加载会话。")
             db.add(orm)
             await db.commit()
+        state.last_checkpoint_id = ckpt_id
         return self._orm_to_checkpoint(orm)
+
+    @staticmethod
+    def _latest_id(session_id: str):
+        return (
+            select(CheckpointORM.checkpoint_id)
+            .where(CheckpointORM.session_id == session_id)
+            .order_by(desc(CheckpointORM.created_at))
+            .limit(1)
+        )
 
     async def get_latest_checkpoint(self, session_id: str) -> CheckpointRecord | None:
         stmt = (
@@ -458,9 +531,14 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
             .order_by(desc(CheckpointORM.created_at))
             .limit(1)
         )
-        async with self._session_factory() as db:
+        async with self._session() as db:
             row = (await db.execute(stmt)).scalar_one_or_none()
-            return self._orm_to_checkpoint(row) if row else None
+            if row is None:
+                return None
+            latest = self._orm_to_checkpoint(row)
+            pending = latest.state.pending_approval
+            decision = await db.get(ApprovalORM, pending.approval_id) if pending else None
+            return _recover_decision(latest, self._orm_to_approval(decision) if decision else None)
 
     async def list_checkpoints(self, session_id: str, limit: int = 20) -> list[CheckpointRecord]:
         stmt = (
@@ -469,12 +547,12 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
             .order_by(desc(CheckpointORM.created_at))
             .limit(limit)
         )
-        async with self._session_factory() as db:
+        async with self._session() as db:
             rows = (await db.execute(stmt)).scalars().all()
             return [self._orm_to_checkpoint(r) for r in rows]
 
     async def delete_session(self, session_id: str) -> int:
-        async with self._session_factory() as db:
+        async with self._session() as db:
             await db.execute(delete(ApprovalORM).where(ApprovalORM.session_id == session_id))
             res = await db.execute(
                 delete(CheckpointORM).where(CheckpointORM.session_id == session_id)
@@ -499,13 +577,13 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
             status="pending",
             created_at=_utc_now(),
         )
-        async with self._session_factory() as db:
+        async with self._session() as db:
             db.add(orm)
             await db.commit()
         return self._orm_to_approval(orm)
 
     async def get_approval(self, approval_id: str) -> ApprovalRecord | None:
-        async with self._session_factory() as db:
+        async with self._session() as db:
             row = await db.get(ApprovalORM, approval_id)
             return self._orm_to_approval(row) if row else None
 
@@ -516,7 +594,7 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
             .order_by(desc(ApprovalORM.created_at))
             .limit(1)
         )
-        async with self._session_factory() as db:
+        async with self._session() as db:
             row = (await db.execute(stmt)).scalar_one_or_none()
             return self._orm_to_approval(row) if row else None
 
@@ -528,7 +606,7 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
         reviewer_id: str,
         comment: str | None = None,
     ) -> ApprovalRecord | None:
-        async with self._session_factory() as db:
+        async with self._session() as db:
             result = await db.execute(
                 update(ApprovalORM)
                 .where(ApprovalORM.approval_id == approval_id, ApprovalORM.status == "pending")
@@ -542,7 +620,7 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
             if result.rowcount != 1:
                 return None
             row = await db.get(ApprovalORM, approval_id)
-            if row is None:
+            if row is None or await db.scalar(self._latest_id(row.session_id)) != row.checkpoint_id:
                 return None
             await db.commit()
             return self._orm_to_approval(row)

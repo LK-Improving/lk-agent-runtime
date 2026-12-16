@@ -15,15 +15,16 @@ from core.prompts import PromptManager
 from core.registry import ToolRegistry
 
 
-@pytest.fixture(params=["memory", "sqlite"])
+@pytest.fixture(params=["memory", "sqlite", "sqlite_memory"])
 async def store(
     request: pytest.FixtureRequest, tmp_path: Path
 ) -> AsyncIterator[BaseCheckpointStore]:
-    backend = (
-        MemoryCheckpointStore()
-        if request.param == "memory"
-        else SQLAlchemyCheckpointStore(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
-    )
+    if request.param == "memory":
+        backend = MemoryCheckpointStore()
+    elif request.param == "sqlite_memory":
+        backend = SQLAlchemyCheckpointStore("sqlite+aiosqlite:///:memory:")
+    else:
+        backend = SQLAlchemyCheckpointStore(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
     await backend.initialize(auto_create_tables=True)
     try:
         yield backend
@@ -31,13 +32,19 @@ async def store(
         await backend.close()
 
 
-def make_engine(store: BaseCheckpointStore | None, registry: ToolRegistry) -> GraphEngine:
+def make_engine(
+    store: BaseCheckpointStore | None, registry: ToolRegistry, *, follow_up: bool = False
+) -> GraphEngine:
     async def mock(messages, tools):
         calls = (
             []
             if any(m["role"] == "tool" for m in messages)
             else [ToolCallRequest(id="write-1", name="write", arguments_raw="{}", arguments={})]
         )
+        if calls and follow_up:
+            calls.append(
+                ToolCallRequest(id="next", name="finish", arguments_raw="{}", arguments={})
+            )
         yield LLMStreamChunk(
             type="done",
             response=LLMResponse(
@@ -121,8 +128,9 @@ async def test_replaying_approval_cannot_execute_or_overwrite_latest(store: Base
 
 @pytest.mark.parametrize("approval", [False, True])
 @pytest.mark.parametrize("disconnect", [False, True])
-async def test_interrupted_write_requires_manual_verification(approval: bool, disconnect: bool):
-    store = MemoryCheckpointStore()
+async def test_interrupted_write_requires_manual_verification(
+    store, approval: bool, disconnect: bool
+):
     registry = ToolRegistry()
     started = asyncio.Event()
     calls = []
@@ -165,8 +173,12 @@ async def test_interrupted_write_requires_manual_verification(approval: bool, di
         assert record and record.status == "approved"
     resumed = await collect(engine.aresume_paused(latest.state, ctx))
     assert resumed[-1].data["status"] == "paused"
+    assert resumed[-1].data["checkpoint_id"] == latest.checkpoint_id
+    old = latest.state.model_copy(deep=True)
     verified = await collect(engine.aresume_paused(latest.state, ctx, user_input="已核实，请总结"))
     assert verified[-1].data["status"] == "completed"
+    await collect(engine.aresume_paused(old, ctx))
+    assert (await store.get_latest_checkpoint(ctx.session_id)).status == "completed"
     assert calls == ["write"]
 
 
@@ -240,3 +252,194 @@ async def test_cancel_after_approval_before_tool_start_does_not_requeue_write():
     resumed = await collect(engine.aresume_paused(state, ctx))
     assert resumed[-1].data["status"] == "completed"
     assert calls == []
+
+
+@pytest.mark.parametrize("approved", [True, False])
+async def test_disconnect_at_decision_leaves_recoverable_checkpoint(store, approved):
+    registry = ToolRegistry()
+    calls = []
+
+    @registry.register_tool(roles=["user"], requires_approval=True)
+    async def write() -> str:
+        calls.append("write")
+        return "receipt"
+
+    engine = make_engine(store, registry)
+    ctx = RuntimeContext(user_id="u", roles=("user",))
+    state = AgentState()
+    await collect(engine.astream(state, ctx, "go"))
+    old = state.model_copy(deep=True)
+    stream = engine.aresume(state, ctx, approved=approved)
+    async for event in stream:
+        if event.type == EventType.APPROVAL_RESOLVED:
+            break
+    await stream.aclose()
+    latest = await store.get_latest_checkpoint(ctx.session_id)
+    assert latest.status == "paused"
+    assert latest.state.pending_approval is None
+    assert latest.state.messages[-1]["tool_call_id"] == "write-1"
+    replay = await collect(engine.aresume(old, ctx, approved=True))
+    assert replay[-1].data["status"] == "error"
+    continued = await collect(engine.aresume_paused(latest.state, ctx, user_input="已核实，请总结"))
+    assert continued[-1].data["status"] == "completed"
+    assert not calls
+
+
+async def test_stale_pause_cannot_repeat_a_write(store):
+    registry = ToolRegistry()
+    calls = []
+
+    @registry.register_tool(roles=["user"])
+    async def write() -> str:
+        calls.append("write")
+        return "receipt"
+
+    ctx = RuntimeContext(user_id="u", roles=("user",))
+    engine = make_engine(store, registry)
+    cancel = asyncio.Event()
+    async for event in engine.astream(AgentState(), ctx, "go", cancel_event=cancel):
+        if event.type == EventType.TOOL_CALL:
+            cancel.set()
+    latest = await store.get_latest_checkpoint(ctx.session_id)
+    assert not calls and latest.state.paused_state.remaining_tool_calls
+    snapshots = [latest.state.model_copy(deep=True) for _ in range(3)]
+    results = await asyncio.gather(*(collect(engine.aresume_paused(s, ctx)) for s in snapshots[:2]))
+    assert calls == ["write"]
+    assert sorted(r[-1].data["status"] for r in results) == ["completed", "error"]
+    completed = await store.get_latest_checkpoint(ctx.session_id)
+    replay = await collect(engine.aresume_paused(snapshots[2], ctx))
+    assert replay[-1].data["status"] == "error"
+    assert calls == ["write"]
+    assert (
+        await store.get_latest_checkpoint(ctx.session_id)
+    ).checkpoint_id == completed.checkpoint_id
+
+
+async def test_approval_result_storage_outage_requires_verification(store, monkeypatch):
+    registry = ToolRegistry()
+    calls = []
+
+    @registry.register_tool(roles=["user"], requires_approval=True)
+    async def write() -> str:
+        calls.append("write")
+        return "receipt"
+
+    async def offline(*args, **kwargs):
+        raise OSError("offline")
+
+    engine = make_engine(store, registry)
+    ctx = RuntimeContext(user_id="u", roles=("user",))
+    state = AgentState()
+    await collect(engine.astream(state, ctx, "go"))
+    with monkeypatch.context() as m:
+        m.setattr(store, "save_checkpoint", offline)
+        with pytest.raises(OSError, match="offline"):
+            await collect(engine.aresume(state, ctx, approved=True))
+    latest = await store.get_latest_checkpoint(ctx.session_id)
+    assert latest.state.pending_approval is None
+    assert latest.state.paused_state.reason == "tool_outcome_unknown"
+    events = await collect(engine.aresume_paused(latest.state, ctx))
+    assert events[-1].data["status"] == "paused"
+    assert calls == ["write"]
+
+
+async def test_old_pending_approval_cannot_replace_newer_checkpoint(store):
+    registry = ToolRegistry()
+    calls = []
+
+    @registry.register_tool(roles=["user"], requires_approval=True)
+    async def write() -> str:
+        calls.append("write")
+        return "ok"
+
+    engine = make_engine(store, registry)
+    ctx = RuntimeContext(user_id="u", roles=("user",))
+    state = AgentState()
+    await collect(engine.astream(state, ctx, "go"))
+    newer = await store.save_checkpoint(
+        ctx.session_id, AgentState(), ctx, graph_name="test", status="completed"
+    )
+    result = await collect(engine.aresume(state, ctx, approved=True))
+    assert not calls
+    assert result[-1].data["status"] == "error"
+    assert (await store.get_latest_checkpoint(ctx.session_id)).checkpoint_id == newer.checkpoint_id
+
+
+async def test_concurrent_approval_is_durable_after_losing_transaction(store):
+    registry = ToolRegistry()
+    calls = []
+
+    @registry.register_tool(roles=["user"], requires_approval=True)
+    async def write() -> str:
+        calls.append("write")
+        return "receipt"
+
+    engine = make_engine(store, registry)
+    ctx = RuntimeContext(user_id="u", roles=("user",))
+    state = AgentState()
+    await collect(engine.astream(state, ctx, "go"))
+    aid = state.pending_approval.approval_id
+    results = await asyncio.gather(
+        *(
+            collect(engine.aresume(state.model_copy(deep=True), ctx, approved=True))
+            for _ in range(2)
+        )
+    )
+    assert sorted(r[-1].data["status"] for r in results) == ["completed", "error"]
+    assert (await store.get_approval(aid)).status == "approved"
+    assert (await collect(engine.aresume(state, ctx, approved=True)))[-1].data["status"] == "error"
+    assert calls == ["write"]
+
+
+async def test_missing_approval_record_does_not_strand_session(store, monkeypatch):
+    registry = ToolRegistry()
+
+    @registry.register_tool(roles=["user"], requires_approval=True)
+    async def write() -> str:
+        pytest.fail("未获审批不得调用")
+
+    async def fail(*args):
+        raise OSError("approval unavailable")
+
+    engine = make_engine(store, registry)
+    ctx = RuntimeContext(user_id="u", roles=("user",))
+    with monkeypatch.context() as m:
+        m.setattr(store, "save_approval", fail)
+        await collect(engine.astream(AgentState(), ctx, "go"))
+    latest = await store.get_latest_checkpoint(ctx.session_id)
+    assert latest.status == "paused" and latest.state.pending_approval is None
+    result = await collect(engine.aresume_paused(latest.state, ctx, user_input="停止操作"))
+    assert result[-1].data["status"] == "completed"
+
+
+async def test_transient_result_save_failure_preserves_tool_batch(store, monkeypatch):
+    registry = ToolRegistry()
+    calls = []
+
+    @registry.register_tool(roles=["user"], requires_approval=True)
+    async def write() -> str:
+        calls.append("write")
+        return "receipt"
+
+    @registry.register_tool(roles=["user"])
+    async def finish() -> str:
+        calls.append("finish")
+        return "done"
+
+    engine = make_engine(store, registry, follow_up=True)
+    ctx = RuntimeContext(user_id="u", roles=("user",))
+    state = AgentState()
+    await collect(engine.astream(state, ctx, "go"))
+    save = store.save_checkpoint
+
+    async def fail_once(*args, **kwargs):
+        monkeypatch.setattr(store, "save_checkpoint", save)
+        raise OSError("result unavailable")
+
+    monkeypatch.setattr(store, "save_checkpoint", fail_once)
+    await collect(engine.aresume(state, ctx, approved=True))
+    latest = await store.get_latest_checkpoint(ctx.session_id)
+    assert latest.state.messages[-1]["content"] == "receipt"
+    assert latest.state.paused_state.remaining_tool_calls[0]["name"] == "finish"
+    await collect(engine.aresume_paused(latest.state, ctx))
+    assert calls == ["write", "finish"]

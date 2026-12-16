@@ -140,7 +140,7 @@ class SessionConcurrencyLockMiddleware:
     设计要点：
     1. 使用纯 ASGI 接口（而非 Starlette BaseHTTPMiddleware），避免缓冲 SSE 响应流，
        且确保锁在整个 StreamingResponse 流式推送期间持续持有，直至流结束或客户端断开才释放。
-    2. 按优先级从 Header (`X-Session-Id`) -> Query (`session_id`) -> JSON Body (`session_id`)
+    2. 按优先级从 JSON Body (`session_id`) -> Header (`X-Session-Id`) -> Query (`session_id`)
        提取会话 ID，并通过缓存重放 `receive` 保证下游 FastAPI 路由正常解析请求体。
     3. 冲突时返回标准 HTTP 409 Conflict JSON，不同 session_id 之间完全并行无阻塞。
     """
@@ -228,35 +228,28 @@ class SessionConcurrencyLockMiddleware:
         scope: Scope,
         receive: Receive,
     ) -> tuple[str | None, Receive]:
-        # 1. Header 快速路径（零 Body 读取开销）
+        # chat 和 resume 都优先使用正文中的会话。锁必须保护相同的写入目标。
         header_sid = self._get_header(scope, b"x-session-id")
-        if header_sid:
-            return header_sid, receive
-
-        # 2. Query 参数快速路径
-        query_sid = self._get_query_param(scope, "session_id")
-        if query_sid:
-            return query_sid, receive
-
-        # 3. JSON Body 读取并重放
-        content_type = (self._get_header(scope, b"content-type") or "").lower()
-        if "application/json" not in content_type:
-            return None, receive
+        fallback = header_sid or self._get_query_param(scope, "session_id")
+        media_type = (self._get_header(scope, b"content-type") or "").split(";", 1)[0]
+        content_type = media_type.strip().lower()
+        if content_type and content_type != "application/json" and not content_type.endswith("+json"):
+            return fallback, receive
 
         body_bytes, replay_receive = await self._read_body_and_build_replay(receive)
         if not body_bytes:
-            return None, replay_receive
+            return fallback, replay_receive
 
         try:
-            payload = json.loads(body_bytes.decode("utf-8"))
+            payload = json.loads(body_bytes)
         except (UnicodeDecodeError, json.JSONDecodeError):
-            return None, replay_receive
+            return fallback, replay_receive
 
         if isinstance(payload, dict):
             raw_sid = payload.get("session_id")
             if isinstance(raw_sid, str) and raw_sid.strip():
                 return raw_sid.strip(), replay_receive
-        return None, replay_receive
+        return fallback, replay_receive
 
     @staticmethod
     async def _send_conflict_response(send: Send, session_id: str) -> None:

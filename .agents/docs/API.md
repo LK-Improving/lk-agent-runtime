@@ -12,7 +12,7 @@
 - **同会话并发锁中间件**（`server/middleware.py`）：
   - 保护路径前缀：`/api/v1/chat`、`/api/v1/resume`（写方法 `POST`/`PUT`/`PATCH`/`DELETE`）。
   - 注意：`POST /api/v1/sessions/{session_id}/cancel` **不受**写锁拦截，确保客户端在 SSE 流推送期间点击暂停能立即触达后端取消管理器，并在流收尾后由中间件 `finally` 立即释放会话锁。
-  - `session_id` 提取优先级：`X-Session-Id` 请求头 → `?session_id=` 查询参数 → JSON Body `session_id`。
+  - 会话锁优先使用 JSON 正文的非空 `session_id`，与实际写入目标一致。正文未指定时依次检查 `X-Session-Id` 和查询参数。查询参数仅用于锁定位。
   - 响应头：`X-Session-Lock: acquired`（成功持锁）或 `X-Session-Lock: conflict`（并发冲突）。
 
 ---
@@ -42,6 +42,8 @@
 - **SSE `EventType` 枚举**：`run_start`、`node_start`、`node_end`、`thinking`、`text_delta`、`text_done`、`tool_call`、`tool_result`、`permission_denied`、`approval_required`、`approval_resolved`、`run_paused`、`max_steps_fallback`、`error`、`run_end`。
 - **暂停收尾事件约定**：收到 `/cancel` 信号后，内核安全保存已完成工具结果与半截文本并落盘 `status="paused"` 的 Checkpoint，随后按序发送 `run_paused`（含 `checkpoint_id`、`reason`、`resume_node`、`partial_text`、`remaining_tool_calls_count`、`step`）与 `run_end`（`status="paused"`），最后立即释放 `SessionLockManager` 锁。
 - 如果工具已启动但取消或断连导致结果未知，`run_paused.reason` 为 `tool_outcome_unknown`。直接续跑会保持暂停，不会重发该调用。请先核实外部操作结果，再通过 `message` 补充指令。
+- 同一暂停快照只有一次续跑可以占用。过期快照返回 `error` 和 `run_end(status="error")`。结果未知时直接续跑复用原断点，不覆盖后续进度。
+- 审批后同批工具尚未全部完成，若步级写入失败但暂停快照保存成功，`reason` 为 `checkpoint_failed`，直接续跑只继续未执行的工具。
 
 ### `POST /api/v1/chat/sync`（同步 JSON）
 - **请求体**：同 `ChatRequest`（同样支持 `resume_paused` 续跑）。
@@ -79,6 +81,7 @@
   - `max_steps: int | None`（可选，`1..50`）
 - **鉴权规则**：打开流之前校验审批人 `RuntimeContext` 必须满足挂起工具所需 `roles`，不满足返回 `403`。
 - `approval_resolved` 仅确认审批决定。只有本次成功更新 `pending` 的请求可以继续，执行结果以 `tool_result` 和断点记录为准。若恢复时审批已被处理或记录缺失，引擎返回 `error` 和 `run_end(status="error")`，同步响应的 `status` 为 `error`。外部写入仍需业务侧提供幂等保证。
+- 若审批决定已保存但结果断点缺失，读取最新会话时从审批记录恢复暂停状态。已拒绝的调用标为未执行。已批准但缺少结果或审批记录缺失时，按结果未知处理，需人工核实。此时再次请求审批返回 `404 NO_PENDING_APPROVAL`。
 
 ---
 
