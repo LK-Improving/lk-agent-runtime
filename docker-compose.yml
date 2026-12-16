@@ -63,12 +63,22 @@ services:
         required: false
     environment:
       <<: *app-env
+      AUTH_MODE: jwt
+      AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-}
+      AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-}
+      AUTH_JWT_PUBLIC_KEY_PATH: /run/auth/issuer.pem
     command: ["uvicorn", "server.app:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
       - "${SERVER_PORT:-8000}:8000"
     volumes:
       - agent_data:/app/data
       - agent_logs:/app/logs
+      - type: bind
+        source: ${AUTH_JWT_PUBLIC_KEY_PATH:-./issuer.pem}
+        target: /run/auth/issuer.pem
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 30s

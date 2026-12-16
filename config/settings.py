@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -69,16 +69,19 @@ class Settings(BaseSettings):
         ge=0.0,
         description="同会话并发锁等待秒数；0 表示快速失败直接返回 409 Conflict",
     )
-    server_allow_header_identity: bool = Field(
-        default=True,
-        description="开发模式允许通过 X-User-Id / X-User-Roles 注入测试身份；生产环境应关闭并接入统一鉴权",
-    )
+    # 仅 HTTP 服务启动时检查认证配置，CLI 和迁移工具不依赖签发方。
+    server_allow_header_identity: bool = False  # 仅用于检测并拒绝旧配置
+    auth_mode: Literal["jwt", "mock"] = "jwt"
+    auth_jwt_issuer: str = ""
+    auth_jwt_audience: str = ""
+    auth_jwt_public_key_path: str = ""
+    auth_mock_token: SecretStr = SecretStr("")
 
     # --- 可插拔扩展动态开关 ---
     enabled_extensions: str = Field(default="", description="逗号分隔的启用扩展名")
 
     # --- 应用与提示词配置 ---
-    app_env: str = Field(default="dev")
+    app_env: str = Field(default="prod")
     log_level: str = Field(default="INFO")
     prompts_dir: str = Field(default="domain/prompts")
 

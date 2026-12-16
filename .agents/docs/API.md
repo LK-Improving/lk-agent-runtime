@@ -5,10 +5,13 @@
 ## 1. 通用约定
 
 - **基础路由前缀**：`/api/v1`（系统探针 `/health` 位于根路径）。
-- **默认身份与请求头**（`server/dependencies.py`）：
-  - 未传身份头时默认低权限：`user_id=local_guest`、`roles=["guest"]`、`tenant_id="default"`。
-  - 当 `SERVER_ALLOW_HEADER_IDENTITY=true`（仅开发联调）时可识别：`X-User-Id`、`X-User-Roles`（逗号分隔）、`X-Tenant-Id`、`X-Session-Id`。
-  - 生产环境应关闭该开关并接入统一鉴权中间件（待确认）。
+- **HTTP 认证**（`server/auth.py`、`server/middleware.py`、`server/dependencies.py`）
+  - 仅 `GET /health` 匿名开放。业务、SSE、附件、Swagger 和 OpenAPI 均要求单个 `Authorization: Bearer <token>`。客户端应通过 HTTPS 发送凭证，原生 EventSource 无法携带此头时用 fetch 流式读取。禁止将凭证放入 URL。
+  - 外部身份服务验证登录、租户成员关系和该租户的角色后，使用专用 RSA 私钥签发短期访问令牌。此服务仅用本地公钥验签，不保管私钥，不提供注册、登录或签发端点。
+  - 仅接受 RS256。必填 `iss` 和单一字符串 `aud` 必须精确匹配配置。必填 `exp` 和可选 `nbf`、`iat` 使用整数 Unix 秒，按请求开始时间校验。
+  - 必填 `sub`、`tenant_id` 为 1 至 128 字符的可打印标识，无首尾空白。每枚令牌仅绑定一个租户。必填 `tenant_roles` 为非空字符串数组，仅接受 `guest`、`user`、`admin`，映射到 RuntimeContext.roles。签发方须从可信成员记录生成，不能从客户端资料复制。切换租户需重新签发。
+  - `platform_roles` 和通用 `roles` 一律忽略。平台管理员没有隐含的租户角色。旧 `X-User-Id`、`X-User-Roles`、`X-Tenant-Id` 不生效。`X-Session-Id` 仅用于定位。身份认证不保证会话、审批或附件归属隔离。
+  - 本地 Mock 也要求 Bearer 凭证，仅允许回环客户端，身份固定为 `mock/local_guest`，角色为 `guest`。配置见 README。所有模式均在读取请求体、会话加锁和开流之前认证。
 - **同会话并发锁中间件**（`server/middleware.py`）：
   - 保护路径前缀：`/api/v1/chat`、`/api/v1/resume`（写方法 `POST`/`PUT`/`PATCH`/`DELETE`）。
   - 注意：`POST /api/v1/sessions/{session_id}/cancel` **不受**写锁拦截，确保客户端在 SSE 流推送期间点击暂停能立即触达后端取消管理器，并在流收尾后由中间件 `finally` 立即释放会话锁。
@@ -20,7 +23,7 @@
 ## 2. 系统健康检查
 
 ### `GET /health`
-- **200 响应字段**：`status`（`"ok"`）、`service`（`"lk-agent-runtime"`）、`app_env`、`llm_mock_mode`、`checkpoint_backend`、`tracing_enabled`、`tracing_backend`、`tracing_degraded`、`enabled_extensions`、`loaded_extensions`、`active_locked_sessions`。
+- **200 响应** 仅返回 `{"status":"ok"}`，不再公开会话、扩展或环境信息。
 
 ---
 
@@ -97,7 +100,7 @@
 
 ## 6. 统一错误码表
 
-> FastAPI `HTTPException` 返回 `{"detail": {"error": "...", "message": "..."}}`；中间件拦截返回顶层 `{"error": "...", "message": "...", "session_id": "..."}`。
+> FastAPI `HTTPException` 返回 `{"detail": {"error": "...", "message": "..."}}`。中间件错误码位于顶层 `error`，只有会话锁冲突包含 `session_id`。
 
 | HTTP 状态码 | 错误码 (`error`) | 触发场景 |
 | --- | --- | --- |
@@ -105,6 +108,8 @@
 | `400` | `INVALID_ATTACHMENT_REF` | `attachments` 缺少 `attachment_id` 或非法 `storage_uri` |
 | `400` | `APPROVAL_ID_MISMATCH` | `/resume` 传入的 `approval_id` 与当前挂起审批单不匹配 |
 | `400` | `EMPTY_FILE` / `INVALID_ATTACHMENT` | 上传空文件或非法附件元数据 |
+| `401` | `UNAUTHENTICATED` | 凭证缺失、重复或无效，返回 `WWW-Authenticate: Bearer` |
+| `503` | `AUTH_UNAVAILABLE` | 未运行 ASGI lifespan，认证组件不可用 |
 | `403` | `APPROVAL_PERMISSION_DENIED` | 审批人角色不满足挂起工具所需 `roles` |
 | `403` | `ATTACHMENT_FORBIDDEN` | 跨用户访问或删除无权附件 |
 | `404` | `SESSION_NOT_FOUND` | 查询、取消或续跑不存在的会话 Checkpoint |

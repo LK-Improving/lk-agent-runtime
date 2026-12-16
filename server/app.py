@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from config.settings import Settings, get_settings
 from core.checkpoint import BaseCheckpointStore, create_checkpoint_store
@@ -15,11 +15,13 @@ from core.observability import Tracer, create_tracer
 from core.prompts import PromptManager
 from core.registry import registry
 from domain.graphs.sample_graph import build_sample_graph
+from server.auth import create_identity_provider
 from server.chat import router as chat_router
-from server.dependencies import ServiceContainer
+from server.dependencies import ServiceContainer, get_runtime_context
 from server.middleware import (
     BaseSessionCancelManager,
     BaseSessionLockManager,
+    IdentityMiddleware,
     InMemorySessionCancelManager,
     InMemorySessionLockManager,
     SessionConcurrencyLockMiddleware,
@@ -95,14 +97,17 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        provider = create_identity_provider(effective_settings)
         application.state.container = container
         prompts.reload()
         await store.initialize(auto_create_tables=auto_create_tables)
         if extension_manager is not None:
             await extension_manager.startup()
+        container.identity_provider = provider
         try:
             yield
         finally:
+            container.identity_provider = None
             if extension_manager is not None:
                 await extension_manager.shutdown()
             await store.close()
@@ -125,32 +130,22 @@ def create_app(
         wait_seconds=effective_settings.session_lock_wait_seconds,
     )
 
-    application.include_router(chat_router)
-    application.include_router(resume_router)
+    # Starlette 后注册的中间件先执行，拒绝未认证请求时不触碰会话锁。
+    application.add_middleware(IdentityMiddleware)
+    protected = [Depends(get_runtime_context)]
+    errors = {401: {"description": "缺少或无效的 Bearer 凭证"}}
+    application.include_router(chat_router, dependencies=protected, responses=errors)
+    application.include_router(resume_router, dependencies=protected, responses=errors)
 
     # 安全挂载文件上传子路由：若 extensions/files 被裁剪删除，自动跳过不报 ImportError
     with contextlib.suppress(ImportError):
         from server.api.files import router as files_router
 
-        application.include_router(files_router)
+        application.include_router(files_router, dependencies=protected, responses=errors)
 
     @application.get("/health", tags=["system"])
-    async def health() -> dict[str, Any]:
-        return {
-            "status": "ok",
-            "service": "lk-agent-runtime",
-            "app_env": effective_settings.app_env,
-            "llm_mock_mode": llm.mock_mode,
-            "checkpoint_backend": effective_settings.checkpoint_backend,
-            "tracing_enabled": obs_tracer.enabled,
-            "tracing_backend": obs_tracer.effective_backend,
-            "tracing_degraded": obs_tracer.degraded,
-            "enabled_extensions": effective_settings.enabled_extensions_list,
-            "loaded_extensions": (
-                extension_manager.summary() if extension_manager is not None else []
-            ),
-            "active_locked_sessions": session_locks.active_sessions(),
-        }
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
 
     return application
 

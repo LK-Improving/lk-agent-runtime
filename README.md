@@ -25,7 +25,7 @@ cli.py / server/  ──▶  domain/  ──▶  core/  ◀──  extensions/
 - **双重 RBAC 防越权与 `ctx` 自动隐藏**：业务工具通过 `@register_tool(roles=[...])` 注册并可声明 `ctx: RuntimeContext`；生成 OpenAI Tool JSON Schema 时自动剔除 `ctx`，在**发给 LLM 前过滤**（`get_openai_tools`）与**执行前强校验**（`execute_tool`，同时剥离模型试图伪造的 `ctx` 入参）两道防线做强拦截，违规发射 `permission_denied` 事件并拒绝执行。高危写操作支持 `requires_approval=True` 触发人工审批（HITL）暂停与鉴权恢复。
 - **防死循环与优雅收尾**：图引擎统计单轮 `step_count`，达到 `max_steps` 立即熔断并自动发起一次显式 **`tools=None`** 的兜底总结请求，输出可读结果并以 `max_steps_fallback` 状态结束流式会话。
 - **零依赖可降级可观测性**：`core/observability.py` 在 `TRACING_ENABLED=false`（或可选外部 SDK 缺失）时自动退化为本地结构化日志，零外部网络与依赖开销。
-- **本地优先调试**：`cli.py` 与 FastAPI SSE 共用同一事件流契约，默认以低权限身份（`local_guest` / `guest`）启动，支持热重载 Prompt 与身份切换测越权。
+- **本地优先调试**：`cli.py` 默认以低权限本地身份启动，支持热重载 Prompt 和身份切换。HTTP 默认验证 JWT。
 
 ### 1.3 `RuntimeContext` 与 `AgentState` 信任边界
 
@@ -97,6 +97,13 @@ cp .env.example .env
 - **开启扩展插件**：在 `.env` 中按需配置，例如 `ENABLED_EXTENSIONS=mcp,files,skills,memory,rag`。
 
 ### 2.3 启动 FastAPI SSE 服务
+
+HTTP 默认使用 `AUTH_MODE=jwt`。在 .env 中设置 `AUTH_JWT_ISSUER`、专用 `AUTH_JWT_AUDIENCE` 和 `AUTH_JWT_PUBLIC_KEY_PATH`（至少 2048 位 RSA 公钥 PEM 文件，建议绝对路径）。Compose 固定使用 JWT，并将宿主机公钥只读挂载到应用容器。更换公钥后需重启。旧配置中若有 `SERVER_ALLOW_HEADER_IDENTITY=true`，请移除，否则服务拒绝启动。必须启用 ASGI lifespan。
+
+只允许外部受信任的身份服务签发访问令牌。客户端按 [认证契约](.agents/docs/API.md) 传入 Bearer 凭证。仅 `GET /health` 匿名可用。Swagger 页面和 OpenAPI 请求也需要携带凭证，可用支持设置请求头的客户端读取。M1 只建立身份来源，现有会话和附件权限仍有跨租户风险，尤其不能将既有工具的 `admin` 当成已完成资源隔离的保证。
+
+本地联调可显式设置 `APP_ENV=dev`、`AUTH_MODE=mock`，用 `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"` 生成临时 `AUTH_MOCK_TOKEN`，作为 Bearer 凭证使用。只绑定回环地址，不通过代理公开。该模式固定为测试租户的访客，独立于 `LLM_MOCK_MODE`。不要把凭证提交到仓库。
+
 ```bash
 uv run alembic upgrade head
 uv run uvicorn server.app:app --host 127.0.0.1 --port 8000 --reload
@@ -106,6 +113,8 @@ uv run uvicorn server.app:app --host 127.0.0.1 --port 8000 --reload
 ---
 
 ## 3. CLI 本地优先调试
+
+CLI 的身份来自可信本地配置和操作员调试命令，仅用于隔离环境，不得作为面向用户的认证入口。未来 Worker 必须由可信调度端验证服务身份或用户委托，再显式提供用户、单一租户与该租户角色。禁止从任务正文、历史快照或默认访客推断身份。未实现 Worker 认证和令牌签发服务。
 
 `cli.py` 直接消费图引擎事件流，默认以**低权限身份**（`local_guest` / `guest`）启动，且内置使用内存版 `MemoryCheckpointStore`（新克隆仓库后无需先执行 `alembic upgrade head`，可直接运行）：
 
@@ -194,6 +203,9 @@ docker build --build-arg EXTRAS="rag,postgres,memory" -t lk-agent-runtime:infra 
 > **迁移防并发冲突约定**：镜像默认 `AUTO_MIGRATE=false`，避免多 worker 并发启动迁移冲突；推荐由独立 `migrate` 服务执行 `alembic upgrade head`。仅单实例场景可显式传 `-e AUTO_MIGRATE=true`。
 
 ### 6.2 Docker Compose 一键编排
+
+请先按 2.3 节配置 JWT 签发方、受众和宿主机上的公钥路径。Compose 不支持本地 Mock 身份。
+
 ```bash
 # 1. 默认轻量启动（零外部组件：先由 migrate 跑完 SQLite 迁移，再启动 app）
 docker compose up -d --build

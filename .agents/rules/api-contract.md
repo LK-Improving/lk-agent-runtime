@@ -6,7 +6,7 @@
 
 - 接口契约唯一文档来源：`.agents/docs/API.md` 与 FastAPI 运行时生成的 `/openapi.json`。
 - 依赖注入规范：路由参数统一使用 `Annotated[..., Depends(...)]`（定义于 `server/dependencies.py` 的 `ContainerDep`、`RuntimeContextDep`）。
-- 鉴权边界：`get_runtime_context` 默认构造低权限身份（`local_guest` / `guest`）；仅 `SERVER_ALLOW_HEADER_IDENTITY=true` 时允许通过请求头注入测试身份，生产接入统一鉴权前不得放松默认值。
+- 鉴权边界：仅 `GET /health` 允许匿名。外层纯 ASGI 中间件先于会话锁验证 Bearer 凭证，`get_runtime_context` 只使用验证结果。禁止信任身份头、合并平台角色或降级为访客。Mock 仅允许本机 dev/test 固定身份。
 - 扩展子路由（如 `server/api/files.py`）必须在 `server/app.py` 中使用 `contextlib.suppress(ImportError)` 条件挂载，确保裁剪对应扩展后主服务零报错启动。
 
 ## 约束
