@@ -41,6 +41,7 @@
   ```
 - **SSE `EventType` 枚举**：`run_start`、`node_start`、`node_end`、`thinking`、`text_delta`、`text_done`、`tool_call`、`tool_result`、`permission_denied`、`approval_required`、`approval_resolved`、`run_paused`、`max_steps_fallback`、`error`、`run_end`。
 - **暂停收尾事件约定**：收到 `/cancel` 信号后，内核安全保存已完成工具结果与半截文本并落盘 `status="paused"` 的 Checkpoint，随后按序发送 `run_paused`（含 `checkpoint_id`、`reason`、`resume_node`、`partial_text`、`remaining_tool_calls_count`、`step`）与 `run_end`（`status="paused"`），最后立即释放 `SessionLockManager` 锁。
+- 如果工具已启动但取消或断连导致结果未知，`run_paused.reason` 为 `tool_outcome_unknown`。直接续跑会保持暂停，不会重发该调用。请先核实外部操作结果，再通过 `message` 补充指令。
 
 ### `POST /api/v1/chat/sync`（同步 JSON）
 - **请求体**：同 `ChatRequest`（同样支持 `resume_paused` 续跑）。
@@ -77,6 +78,7 @@
   - `stream: bool = true`（`true` 返回 SSE 事件流，响应头含 `X-Session-Id`、`X-Approval-Id`；`false` 返回 `ResumeSyncResponse` JSON）
   - `max_steps: int | None`（可选，`1..50`）
 - **鉴权规则**：打开流之前校验审批人 `RuntimeContext` 必须满足挂起工具所需 `roles`，不满足返回 `403`。
+- `approval_resolved` 仅确认审批决定。只有本次成功更新 `pending` 的请求可以继续，执行结果以 `tool_result` 和断点记录为准。若恢复时审批已被处理或记录缺失，引擎返回 `error` 和 `run_end(status="error")`，同步响应的 `status` 为 `error`。外部写入仍需业务侧提供幂等保证。
 
 ---
 

@@ -9,7 +9,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, delete, desc, event, select
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    delete,
+    desc,
+    event,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -186,7 +197,7 @@ class BaseCheckpointStore(ABC):
         reviewer_id: str,
         comment: str | None = None,
     ) -> ApprovalRecord | None:
-        """更新审批记录状态为 approved 或 rejected。"""
+        """仅原子转换 pending 审批，未命中返回 None。审批决定不代表工具执行结果。"""
 
 
 class MemoryCheckpointStore(BaseCheckpointStore):
@@ -308,7 +319,7 @@ class MemoryCheckpointStore(BaseCheckpointStore):
     ) -> ApprovalRecord | None:
         async with self._lock:
             rec = self._approvals.get(approval_id)
-            if rec is None:
+            if rec is None or rec.status != "pending":
                 return None
             updated = rec.model_copy(
                 update={
@@ -518,15 +529,22 @@ class SQLAlchemyCheckpointStore(BaseCheckpointStore):
         comment: str | None = None,
     ) -> ApprovalRecord | None:
         async with self._session_factory() as db:
+            result = await db.execute(
+                update(ApprovalORM)
+                .where(ApprovalORM.approval_id == approval_id, ApprovalORM.status == "pending")
+                .values(
+                    status=status,
+                    reviewer_id=reviewer_id,
+                    review_comment=comment,
+                    resolved_at=_utc_now(),
+                )
+            )
+            if result.rowcount != 1:
+                return None
             row = await db.get(ApprovalORM, approval_id)
             if row is None:
                 return None
-            row.status = status
-            row.reviewer_id = reviewer_id
-            row.review_comment = comment
-            row.resolved_at = _utc_now()
             await db.commit()
-            await db.refresh(row)
             return self._orm_to_approval(row)
 
 
