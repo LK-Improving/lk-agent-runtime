@@ -21,7 +21,7 @@ from core.llm import LLMClient
 from core.observability import Tracer
 from core.prompts import PromptManager
 from core.registry import registry
-from domain.graphs.sample_graph import build_sample_graph
+from domain.bootstrap import build_business_assembly
 
 # 快捷身份预设（方便使用 `/as guest`、`/as user`、`/as admin` 快速测越权）
 ROLE_PRESETS: dict[str, tuple[str, list[str]]] = {
@@ -388,7 +388,6 @@ async def main() -> None:
     prompts = PromptManager(settings.prompts_path)
     prompts.reload()
 
-    llm = LLMClient.from_settings(settings, mock_mode=mock_mode)
     checkpoint_store = MemoryCheckpointStore()
     tracer = Tracer(
         enabled=settings.tracing_enabled,
@@ -410,130 +409,137 @@ async def main() -> None:
             )
             await extension_manager.startup()
 
-    graph = build_sample_graph()
-    engine = GraphEngine(
-        graph,
-        llm=llm,
-        registry=registry,
-        prompts=prompts,
-        max_steps=max_steps,
-        fallback_prompt_name="assistant",
-        checkpoint_store=checkpoint_store,
-        tracer=tracer,
-        before_run_hooks=(
-            extension_manager.context.before_run_hooks if extension_manager is not None else None
-        ),
-        after_run_hooks=(
-            extension_manager.context.after_run_hooks if extension_manager is not None else None
-        ),
-    )
+    try:
+        assembly = build_business_assembly(mock_mode=mock_mode)
+        llm = LLMClient.from_settings(
+            settings,
+            mock_mode=mock_mode,
+            mock_handler=assembly.mock_handler,
+        )
+        engine = GraphEngine(
+            assembly.graph,
+            llm=llm,
+            registry=registry,
+            prompts=prompts,
+            max_steps=max_steps,
+            fallback_prompt_name=assembly.fallback_prompt_name,
+            checkpoint_store=checkpoint_store,
+            tracer=tracer,
+            before_run_hooks=(
+                extension_manager.context.before_run_hooks if extension_manager is not None else None
+            ),
+            after_run_hooks=(
+                extension_manager.context.after_run_hooks if extension_manager is not None else None
+            ),
+        )
 
-    # 默认以低权限身份启动（来自 .env 或默认 local_guest / guest）
-    ctx = RuntimeContext(
-        user_id=settings.engine_default_user_id,
-        roles=tuple(settings.default_roles_list),
-    )
-    state = AgentState()
+        # 默认以低权限身份启动（来自 .env 或默认 local_guest / guest）
+        ctx = RuntimeContext(
+            user_id=settings.engine_default_user_id,
+            roles=tuple(settings.default_roles_list),
+        )
+        state = AgentState()
 
-    _print_banner(console, settings, ctx, mock_mode=mock_mode, max_steps=max_steps)
+        _print_banner(console, settings, ctx, mock_mode=mock_mode, max_steps=max_steps)
 
-    while True:
-        prompt_prefix = f"[{ctx.user_id}({','.join(ctx.roles)})] > "
-        try:
-            raw_line = input(prompt_prefix)
-        except (EOFError, KeyboardInterrupt):
-            console.print("\n[dim]再见！[/]")
-            break
-
-        line = raw_line.strip()
-        if not line:
-            continue
-
-        # 处理内置调试斜杠命令
-        if line.startswith("/"):
-            parts = line.split()
-            cmd = parts[0].lower()
-            cmd_args = parts[1:]
-
-            if cmd in {"/exit", "/quit"}:
-                console.print("[dim]已退出调试终端。[/]")
+        while True:
+            prompt_prefix = f"[{ctx.user_id}({','.join(ctx.roles)})] > "
+            try:
+                raw_line = input(prompt_prefix)
+            except (EOFError, KeyboardInterrupt):
+                console.print("\n[dim]再见！[/]")
                 break
-            if cmd == "/help":
-                _print_banner(console, settings, ctx, mock_mode=mock_mode, max_steps=max_steps)
+
+            line = raw_line.strip()
+            if not line:
                 continue
-            if cmd == "/as":
-                ctx = _handle_as_command(console, ctx, cmd_args)
-                continue
-            if cmd == "/state":
-                _print_state(
-                    console,
-                    state,
-                    ctx,
-                    mock_mode=mock_mode,
-                    max_steps=max_steps,
-                    model_name=settings.llm_model,
-                )
-                continue
-            if cmd == "/reload":
-                _handle_reload_command(console, prompts)
-                continue
-            if cmd == "/reset":
-                state.reset()
-                ctx = ctx.with_new_session()
-                console.print(
-                    f"[bold green]会话已重置。[/] 新 session_id=[cyan]{ctx.session_id}[/] "
-                    f"（保留当前身份：{ctx.user_id} / {list(ctx.roles)}）"
-                )
-                continue
-            if cmd == "/tools":
-                show_schema = bool(cmd_args and cmd_args[0].lower() == "schema")
-                _print_tools(console, ctx, show_schema=show_schema)
-                continue
-            if cmd in {"/approve", "/reject"}:
-                if state.pending_approval is None:
-                    console.print("[yellow]当前没有挂起的待人工审批任务。[/]")
+
+            # 处理内置调试斜杠命令
+            if line.startswith("/"):
+                parts = line.split()
+                cmd = parts[0].lower()
+                cmd_args = parts[1:]
+
+                if cmd in {"/exit", "/quit"}:
+                    console.print("[dim]已退出调试终端。[/]")
+                    break
+                if cmd == "/help":
+                    _print_banner(console, settings, ctx, mock_mode=mock_mode, max_steps=max_steps)
                     continue
-                approved = cmd == "/approve"
-                comment = " ".join(cmd_args).strip() or None
-                stream_state = {"streaming_text": False}
-                try:
-                    async for event in engine.aresume(
+                if cmd == "/as":
+                    ctx = _handle_as_command(console, ctx, cmd_args)
+                    continue
+                if cmd == "/state":
+                    _print_state(
+                        console,
                         state,
                         ctx,
-                        approved=approved,
-                        comment=comment,
-                    ):
-                        _render_event(console, event, stream_state, raw_events=args.raw_events)
-                except PermissionError as exc:
-                    console.print(f"[bold red]🛡 {escape(str(exc))}[/]")
-                continue
-            if cmd == "/continue":
-                if state.paused_state is None:
-                    console.print("[yellow]当前会话不处于 paused 暂停状态。[/]")
+                        mock_mode=mock_mode,
+                        max_steps=max_steps,
+                        model_name=settings.llm_model,
+                    )
                     continue
-                supplement = " ".join(cmd_args).strip() or None
-                stream_state = {"streaming_text": False}
-                async for event in engine.aresume_paused(state, ctx, user_input=supplement):
-                    _render_event(console, event, stream_state, raw_events=args.raw_events)
+                if cmd == "/reload":
+                    _handle_reload_command(console, prompts)
+                    continue
+                if cmd == "/reset":
+                    state.reset()
+                    ctx = ctx.with_new_session()
+                    console.print(
+                        f"[bold green]会话已重置。[/] 新 session_id=[cyan]{ctx.session_id}[/] "
+                        f"（保留当前身份：{ctx.user_id} / {list(ctx.roles)}）"
+                    )
+                    continue
+                if cmd == "/tools":
+                    show_schema = bool(cmd_args and cmd_args[0].lower() == "schema")
+                    _print_tools(console, ctx, show_schema=show_schema)
+                    continue
+                if cmd in {"/approve", "/reject"}:
+                    if state.pending_approval is None:
+                        console.print("[yellow]当前没有挂起的待人工审批任务。[/]")
+                        continue
+                    approved = cmd == "/approve"
+                    comment = " ".join(cmd_args).strip() or None
+                    stream_state = {"streaming_text": False}
+                    try:
+                        async for event in engine.aresume(
+                            state,
+                            ctx,
+                            approved=approved,
+                            comment=comment,
+                        ):
+                            _render_event(console, event, stream_state, raw_events=args.raw_events)
+                    except PermissionError as exc:
+                        console.print(f"[bold red]🛡 {escape(str(exc))}[/]")
+                    continue
+                if cmd == "/continue":
+                    if state.paused_state is None:
+                        console.print("[yellow]当前会话不处于 paused 暂停状态。[/]")
+                        continue
+                    supplement = " ".join(cmd_args).strip() or None
+                    stream_state = {"streaming_text": False}
+                    async for event in engine.aresume_paused(state, ctx, user_input=supplement):
+                        _render_event(console, event, stream_state, raw_events=args.raw_events)
+                    continue
+
+                console.print(f"[yellow]未知命令：{cmd}，输入 /help 查看所有内置命令。[/]")
                 continue
 
-            console.print(f"[yellow]未知命令：{cmd}，输入 /help 查看所有内置命令。[/]")
-            continue
+            if state.pending_approval is not None:
+                console.print(
+                    f"[yellow]当前会话存在挂起审批 {escape(state.pending_approval.approval_id)}"
+                    f"（{escape(state.pending_approval.tool_name)}），请先执行 /approve 或 /reject。[/]"
+                )
+                continue
 
-        if state.pending_approval is not None:
-            console.print(
-                f"[yellow]当前会话存在挂起审批 {escape(state.pending_approval.approval_id)}"
-                f"（{escape(state.pending_approval.tool_name)}），请先执行 /approve 或 /reject。[/]"
-            )
-            continue
+            # 消费引擎事件流
+            stream_state = {"streaming_text": False}
+            async for event in engine.astream(state, ctx, user_input=line):
+                _render_event(console, event, stream_state, raw_events=args.raw_events)
 
-        # 消费引擎事件流
-        stream_state = {"streaming_text": False}
-        async for event in engine.astream(state, ctx, user_input=line):
-            _render_event(console, event, stream_state, raw_events=args.raw_events)
-
-    if extension_manager is not None:
-        await extension_manager.shutdown()
+    finally:
+        if extension_manager is not None:
+            await extension_manager.shutdown()
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ from core.llm import LLMClient
 from core.observability import Tracer, create_tracer
 from core.prompts import PromptManager
 from core.registry import registry
-from domain.graphs.sample_graph import build_sample_graph
+from domain.bootstrap import build_business_assembly
 from server.auth import create_identity_provider
 from server.chat import router as chat_router
 from server.dependencies import ServiceContainer, get_runtime_context
@@ -44,7 +44,9 @@ def create_app(
     """构建 FastAPI 服务实例（支持生产 uvicorn 启动与单测依赖注入）。"""
     effective_settings = settings or get_settings()
     prompts = PromptManager(effective_settings.prompts_path)
-    llm = llm_client or LLMClient.from_settings(effective_settings, mock_mode=mock_mode)
+    resolved_mock_mode = (
+        effective_settings.llm_mock_mode if mock_mode is None else mock_mode
+    )
     store = checkpoint_store or create_checkpoint_store(effective_settings)
     obs_tracer = tracer or create_tracer(effective_settings)
     session_locks = lock_manager or InMemorySessionLockManager()
@@ -65,14 +67,22 @@ def create_app(
         except ImportError:
             extension_manager = None
 
-    graph = build_sample_graph()
+    assembly = build_business_assembly(mock_mode=resolved_mock_mode)
+    if llm_client is None:
+        llm = LLMClient.from_settings(
+            effective_settings,
+            mock_mode=resolved_mock_mode,
+            mock_handler=assembly.mock_handler,
+        )
+    else:
+        llm = llm_client
     engine = GraphEngine(
-        graph,
+        assembly.graph,
         llm=llm,
         registry=registry,
         prompts=prompts,
         max_steps=effective_settings.engine_max_steps,
-        fallback_prompt_name="assistant",
+        fallback_prompt_name=assembly.fallback_prompt_name,
         checkpoint_store=store,
         tracer=obs_tracer,
         before_run_hooks=(
