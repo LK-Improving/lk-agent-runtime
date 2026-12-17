@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import struct
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -246,24 +247,20 @@ async def test_file_tools_rbac_owner_isolation_and_no_base64(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
-async def test_files_upload_api_and_chat_base64_guard(tmp_path: Path) -> None:
+async def test_files_upload_api_and_chat_base64_guard(
+    tmp_path: Path, jwt_settings: Settings, sign_token: Callable[..., str]
+) -> None:
     files_cfg = FilesConfig(upload_dir=str(tmp_path / "api_uploads"), max_upload_mb=1)
     files_store = FileStore(files_cfg)
-    settings = Settings(
-        llm_mock_mode=True,
-        tracing_enabled=False,
-        checkpoint_backend="memory",
-        enabled_extensions="",
-    )
     app = create_app(
-        settings=settings,
+        settings=jwt_settings,
         mock_mode=True,
         checkpoint_store=MemoryCheckpointStore(),
         files_store=files_store,
     )
 
-    alice_hdrs = {"X-User-Id": "alice", "X-User-Roles": "user"}
-    bob_hdrs = {"X-User-Id": "bob", "X-User-Roles": "user"}
+    alice_hdrs = {"Authorization": f"Bearer {sign_token(sub='alice')}"}
+    bob_hdrs = {"Authorization": f"Bearer {sign_token(sub='bob')}"}
 
     transport = httpx.ASGITransport(app=app)
     async with (
@@ -348,7 +345,7 @@ async def test_files_upload_api_and_chat_base64_guard(tmp_path: Path) -> None:
             },
         )
         assert ok_chat.status_code == 200
-        sess_res = await client.get("/api/v1/sessions/sess_img_1")
+        sess_res = await client.get("/api/v1/sessions/sess_img_1", headers=alice_hdrs)
         assert sess_res.status_code == 200
         state_attachments = sess_res.json()["state_summary"]["data"]["attachments"]
         assert len(state_attachments) == 1

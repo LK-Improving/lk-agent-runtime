@@ -36,7 +36,7 @@ cli.py / server/  ──▶  domain/  ──▶  core/  ◀──  extensions/
 
 ## 4. 数据、接口与鉴权
 
-- **信任边界**：`RuntimeContext` 仅由 `cli.py` 或 `server/dependencies.py` 构造，默认最低权限（`local_guest` / `guest`）；工具 JSON Schema 自动剔除 `ctx`，执行前再次校验 RBAC 并由内核强制注入 `ctx`。
+- **信任边界**：HTTP 由 `server/auth.py` 验证单租户 JWT 或本机测试凭证，`server/dependencies.py` 构造 `RuntimeContext`。CLI 单独使用本地调试身份。工具 Schema 剔除 `ctx`，内核执行前再次校验 RBAC 并注入 `ctx`。
 - **HTTP/SSE 接口与错误码**：唯一来源见 `.agents/docs/API.md` 与 FastAPI 运行时 `/openapi.json`。
 - **数据库与索引归属**：关系型表与迁移见 `.agents/docs/DATABASE.md`；Qdrant Collection 与 Payload 索引由 `extensions/rag` 幂等初始化，不入 Alembic。
 
@@ -48,7 +48,7 @@ cli.py / server/  ──▶  domain/  ──▶  core/  ◀──  extensions/
 
 ## 6. 已知风险与待确认
 
-- **生产鉴权接入（待确认）**：`SERVER_ALLOW_HEADER_IDENTITY=true` 仅适用于本地开发联调；上线前须置为 `false` 并在 `server/dependencies.py` 接入统一 JWT / 网关鉴权。
+- **资源授权待完善**：M1 只验证身份。会话、审批、附件等既有查询及角色检查仍有资源越权风险，不应据此开放多租户访问。
 - **多实例分布式锁与取消广播（待确认）**：当前 `server/middleware.py` 默认使用 `InMemorySessionLockManager` 与 `InMemorySessionCancelManager`（单进程）；多副本部署需基于 `BaseSessionLockManager` / `BaseSessionCancelManager` 接入 Redis 分布式锁与 Pub/Sub 取消广播。
 - **外部追踪导出器（待确认）**：`core/observability.py` 的 `otel` / `langfuse` 后端当前保留 SDK 探测与本地镜像骨架，如需真实 OTLP/Langfuse 远端上报需补充具体 exporter 实现。
 - **真实 Embedding / LLM 记忆抽取（待确认）**：`extensions/rag` 默认使用零依赖特征哈希向量，`extensions/memory` 默认使用规则抽取器；生产语义精度要求较高时可按 `BaseEmbeddingProvider` / `BaseMemoryExtractor` 替换为模型实现。

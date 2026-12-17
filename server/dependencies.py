@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from config.settings import Settings
 from core.checkpoint import BaseCheckpointStore
@@ -12,6 +13,7 @@ from core.engine import GraphEngine
 from core.llm import LLMClient
 from core.observability import Tracer
 from core.prompts import PromptManager
+from server.auth import AuthenticatedIdentity, IdentityProvider
 from server.middleware import (
     BaseSessionCancelManager,
     BaseSessionLockManager,
@@ -32,6 +34,7 @@ class ServiceContainer:
     lock_manager: BaseSessionLockManager
     cancel_manager: BaseSessionCancelManager = field(default_factory=InMemorySessionCancelManager)
     extension_manager: Any = None
+    identity_provider: IdentityProvider | None = None
 
 
 def get_container(request: Request) -> ServiceContainer:
@@ -43,35 +46,19 @@ ContainerDep = Annotated[ServiceContainer, Depends(get_container)]
 
 def get_runtime_context(
     request: Request,
-    container: ContainerDep,
+    _credentials: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())],
 ) -> RuntimeContext:
-    """从 HTTP 请求构造可信 RuntimeContext（默认最低权限；生产环境应接入统一网关/JWT鉴权）。"""
-    settings = container.settings
-    user_id = settings.engine_default_user_id
-    roles = list(settings.default_roles_list)
-    tenant_id = "default"
-    session_id = (request.headers.get("X-Session-Id") or "").strip()
-
-    # 开发调试开关：允许通过请求头注入身份测试 RBAC；生产环境应将 SERVER_ALLOW_HEADER_IDENTITY=false
-    if settings.server_allow_header_identity:
-        hdr_uid = (request.headers.get("X-User-Id") or "").strip()
-        hdr_roles = (request.headers.get("X-User-Roles") or "").strip()
-        hdr_tenant = (request.headers.get("X-Tenant-Id") or "").strip()
-        if hdr_uid:
-            user_id = hdr_uid
-        if hdr_roles:
-            roles = [r.strip().lower() for r in hdr_roles.split(",") if r.strip()]
-        if hdr_tenant:
-            tenant_id = hdr_tenant
-
-    kwargs: dict[str, object] = {
-        "user_id": user_id,
-        "roles": tuple(roles),
-        "tenant_id": tenant_id,
-    }
-    if session_id:
-        kwargs["session_id"] = session_id
-    return RuntimeContext(**kwargs)  # type: ignore[arg-type]
+    """HTTPBearer 声明接口凭证格式，身份只取自外层中间件的验证结果。"""
+    identity: AuthenticatedIdentity = request.state.identity
+    session_id = (
+        request.path_params.get("session_id") or request.headers.get("X-Session-Id") or ""
+    ).strip()
+    return RuntimeContext(
+        user_id=identity.user_id,
+        tenant_id=identity.tenant_id,
+        roles=identity.tenant_roles,
+        **({"session_id": session_id} if session_id else {}),
+    )
 
 
 RuntimeContextDep = Annotated[RuntimeContext, Depends(get_runtime_context)]

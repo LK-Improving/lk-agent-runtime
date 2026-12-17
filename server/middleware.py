@@ -2,13 +2,57 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from urllib.parse import parse_qs
 
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from server.auth import AuthenticationError, MockIdentityProvider
+
 MAX_INSPECT_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB 上限，防止超大请求体 OOM
+
+
+class IdentityMiddleware:
+    """在读请求体、获取会话锁和启动 SSE 前完成认证。"""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or (scope["method"] == "GET" and scope["path"] == "/health"):
+            await self.app(scope, receive, send)
+            return
+
+        provider = scope["app"].state.container.identity_provider
+        if provider is None:
+            await JSONResponse({"error": "AUTH_UNAVAILABLE"}, status_code=503)(scope, receive, send)
+            return
+
+        headers = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
+        try:
+            if len(headers) != 1:
+                raise AuthenticationError
+            match = re.fullmatch(rb"Bearer ([A-Za-z0-9._-]+)", headers[0], re.IGNORECASE)
+            if not match:
+                raise AuthenticationError
+            if isinstance(provider, MockIdentityProvider):
+                peer = scope.get("client")
+                if not peer or peer[0] not in {"127.0.0.1", "::1"}:
+                    raise AuthenticationError
+            identity = await provider.authenticate(match[1].decode("ascii"))
+        except AuthenticationError:
+            await JSONResponse(
+                {"error": "UNAUTHENTICATED", "message": "请提供有效的 Bearer 凭证"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )(scope, receive, send)
+            return
+
+        scope.setdefault("state", {})["identity"] = identity
+        await self.app(scope, receive, send)
 
 
 class BaseSessionLockManager(ABC):

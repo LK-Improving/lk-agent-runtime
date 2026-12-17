@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -381,7 +381,9 @@ async def test_engine_client_disconnect_cancelled_error_persists_paused_checkpoi
 
 
 @pytest.mark.asyncio
-async def test_server_cancel_releases_lock_and_supports_direct_and_supplement_resume() -> None:
+async def test_server_cancel_releases_lock_and_supports_direct_and_supplement_resume(
+    jwt_settings: Settings, sign_token: Callable[..., str]
+) -> None:
     store = MemoryCheckpointStore()
     lock_manager = InMemorySessionLockManager()
     cancel_manager = InMemorySessionCancelManager()
@@ -402,7 +404,7 @@ async def test_server_cancel_releases_lock_and_supports_direct_and_supplement_re
     )
 
     app = create_app(
-        Settings(llm_mock_mode=True, checkpoint_backend="memory", enabled_extensions=""),
+        jwt_settings,
         checkpoint_store=store,
         lock_manager=lock_manager,
         cancel_manager=cancel_manager,
@@ -418,7 +420,14 @@ async def test_server_cancel_releases_lock_and_supports_direct_and_supplement_re
     )
 
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {sign_token()}"},
+        ) as client,
+    ):
         # 1. 启动流式 /api/v1/chat，等待开始吐字并持锁
         sid = "sess_http_pause_1"
 
