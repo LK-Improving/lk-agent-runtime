@@ -163,6 +163,7 @@ def _recover_decision(
     state.paused_state = PausedState(
         node=pending.node,
         reason="approval_rejected" if rejected else "tool_outcome_unknown",
+        allowed_tools=pending.allowed_tools,
         remaining_tool_calls=pending.remaining_tool_calls,
         step_count=state.step_count,
     )
