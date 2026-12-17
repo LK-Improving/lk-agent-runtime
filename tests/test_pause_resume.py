@@ -18,6 +18,7 @@ from core.events import AgentEvent, EventType
 from core.llm import LLMClient, LLMResponse, LLMStreamChunk, ToolCallRequest
 from core.prompts import PromptManager
 from core.registry import ToolRegistry
+from domain.mock_llm import sample_order_mock_handler
 from server.app import create_app
 from server.middleware import InMemorySessionCancelManager, InMemorySessionLockManager
 
@@ -555,7 +556,7 @@ async def test_server_cancel_releases_lock_and_supports_direct_and_supplement_re
 
 @pytest.mark.asyncio
 async def test_pluggable_mock_handler_and_default_order_mock_compat() -> None:
-    """验证 LLMClient.mock_handler / stream_text_chunks 及模板仓默认订单 Mock 行为完全兼容。"""
+    """验证可注入 handler、裸 Mock 的通用流式协议，以及领域订单 Mock 的兼容行为。"""
     seen_messages: list[list[dict[str, Any]]] = []
 
     async def custom_mock_handler(
@@ -584,9 +585,23 @@ async def test_pluggable_mock_handler_and_default_order_mock_compat() -> None:
     assert custom_done is not None
     assert custom_done.content == "custom-mock-reply"
 
-    # 未传入 mock_handler 时，默认订单示例 Mock 逻辑与暂停直接续跑均 100% 保留
-    default_llm = LLMClient(mock_mode=True)
-    order_resp = await default_llm.achat(
+    bare_llm = LLMClient(mock_mode=True)
+    bare_chunks: list[LLMStreamChunk] = []
+    async for chunk in bare_llm.astream_chat(
+        [{"role": "user", "content": "查订单 ORD-1001"}],
+        tools=[{"type": "function", "function": {"name": "lookup_order"}}],
+    ):
+        bare_chunks.append(chunk)
+    bare_deltas = [chunk.delta for chunk in bare_chunks if chunk.type == "text_delta"]
+    bare_done = bare_chunks[-1]
+    assert bare_deltas
+    assert bare_done.type == "done"
+    assert bare_done.response is not None
+    assert bare_done.response.tool_calls == []
+    assert bare_done.response.content == "".join(bare_deltas)
+
+    domain_llm = LLMClient(mock_mode=True, mock_handler=sample_order_mock_handler)
+    order_resp = await domain_llm.achat(
         [{"role": "user", "content": "查订单 ORD-1001"}],
         tools=[{"type": "function", "function": {"name": "lookup_order"}}],
     )
@@ -594,7 +609,7 @@ async def test_pluggable_mock_handler_and_default_order_mock_compat() -> None:
     assert order_resp.tool_calls[0].name == "lookup_order"
     assert order_resp.tool_calls[0].arguments == {"order_id": "ORD-1001"}
 
-    resume_resp = await default_llm.achat(
+    resume_resp = await domain_llm.achat(
         [{"role": "user", "content": "请紧接上一条已暂停的未完成回复继续输出剩余内容"}]
     )
     assert "[Mock 续跑完成]" in resume_resp.content
