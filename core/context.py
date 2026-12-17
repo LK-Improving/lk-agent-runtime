@@ -92,6 +92,8 @@ class PendingApproval(BaseModel):
     requested_by: str
     requested_roles: list[str] = Field(default_factory=list)
     required_roles: list[str] = Field(default_factory=list)
+    # 旧快照缺少批次授权时禁止重放，显式 None 表示原批次未额外限制。
+    allowed_tools: tuple[str, ...] | None = ()
     remaining_tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     created_at: float = Field(default_factory=time.time)
 
@@ -102,6 +104,8 @@ class PausedState(BaseModel):
     node: str
     reason: str = "user_cancelled"
     partial_text: str = ""
+    # 旧快照缺少批次授权时禁止重放，显式 None 表示原批次未额外限制。
+    allowed_tools: tuple[str, ...] | None = ()
     remaining_tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     step_count: int = 0
     paused_at: float = Field(default_factory=time.time)

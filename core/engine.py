@@ -175,6 +175,19 @@ class EngineRuntime:
         repr=False,
     )
 
+    _node_tools: tuple[str, ...] | None = field(default=None, init=False, repr=False)
+    _batch_tools: tuple[str, ...] | None = field(default=None, init=False, repr=False)
+
+    def _effective_tools(self, requested: Sequence[str] | None) -> tuple[str, ...] | None:
+        if requested is None:
+            return self._node_tools
+        if self._node_tools is None:
+            return tuple(requested)
+        return tuple(name for name in requested if name in self._node_tools)
+
+    def _allows_tool(self, name: str) -> bool:
+        return self._batch_tools is None or name in self._batch_tools
+
     def is_cancelled(self) -> bool:
         return self.cancel_event is not None and self.cancel_event.is_set()
 
@@ -219,6 +232,7 @@ class EngineRuntime:
             node=node_name,
             reason=reason,
             partial_text=state.final_answer,
+            allowed_tools=self._batch_tools,
             remaining_tool_calls=remaining,
             step_count=state.step_count,
         )
@@ -242,7 +256,17 @@ class EngineRuntime:
         # 必须在执行协程内写入结果，返回给等待方之前不再让出控制权。
         self._pending_remaining_tool_calls = remaining
         try:
-            result = await self.registry.execute_tool(tool_name, arguments, ctx)
+            if self._allows_tool(tool_name):
+                result = await self.registry.execute_tool(tool_name, arguments, ctx)
+            else:
+                result = ToolExecutionResult(
+                    tool_name=tool_name,
+                    ok=False,
+                    error_code="TOOL_NOT_ALLOWED",
+                    permission_denied=True,
+                    user_roles=list(ctx.roles),
+                    content=f"TOOL_NOT_ALLOWED: 节点 '{node_name}' 禁止调用工具 '{tool_name}'。",
+                )
         except asyncio.CancelledError:
             # 取消等待不保证后台线程或远端写入已经停止。
             state.final_answer = f"工具 {tool_name} 执行结果未知，请人工核实后补充指令。"
@@ -259,9 +283,11 @@ class EngineRuntime:
         tool_calls: Sequence[ToolCallRequest],
         *,
         node_name: str,
+        allowed_tools: Sequence[str] | None = None,
     ) -> AsyncGenerator[AgentEvent, None]:
-        """依次执行工具调用列表：双重 RBAC 校验、HITL 审批挂起、步级快照与优雅取消。"""
+        """None 不额外限制，空序列禁止全部，非空序列只允许列出的工具。始终校验 RBAC。"""
         self._active_node = node_name
+        self._batch_tools = self._effective_tools(allowed_tools)
 
         self._pending_remaining_tool_calls = [tc.model_dump() for tc in tool_calls]
         for tc in tool_calls:
@@ -282,7 +308,7 @@ class EngineRuntime:
             )
 
             remaining = self._pending_remaining_tool_calls[1:]
-            spec = self.registry.get_tool(tc.name)
+            spec = self.registry.get_tool(tc.name) if self._allows_tool(tc.name) else None
             # 若工具已授权且要求人工审批，挂起执行并等待 /api/v1/resume（或 CLI /approve）恢复
             if spec is not None and spec.is_allowed(ctx) and spec.requires_approval:
                 state.pending_approval = PendingApproval(
@@ -295,6 +321,7 @@ class EngineRuntime:
                     requested_by=ctx.user_id,
                     requested_roles=list(ctx.roles),
                     required_roles=list(spec.roles),
+                    allowed_tools=self._batch_tools,
                     remaining_tool_calls=remaining,
                 )
                 state.data["needs_continue"] = False
@@ -424,6 +451,7 @@ class EngineRuntime:
             return
 
         # 第一重 RBAC 拦截：发给 LLM 前过滤掉无权工具（且 Schema 已自动隐藏 ctx）
+        allowed_tools = self._effective_tools(allowed_tools)
         openai_tools = self.registry.get_openai_tools(ctx, tool_names=allowed_tools)
         request_messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
@@ -538,6 +566,7 @@ class EngineRuntime:
                 ctx,
                 final_response.tool_calls,
                 node_name=node_name,
+                allowed_tools=allowed_tools,
             ):
                 yield ev
             return
@@ -587,6 +616,7 @@ class CompiledGraph:
     nodes: dict[str, NodeFunc]
     edges: dict[str, str]
     conditional_edges: dict[str, tuple[RouterFunc, dict[str, str] | None]]
+    node_tools: dict[str, tuple[str, ...] | None] = field(default_factory=dict)
 
 
 class StateGraph:
@@ -598,13 +628,18 @@ class StateGraph:
         self._nodes: dict[str, NodeFunc] = {}
         self._edges: dict[str, str] = {}
         self._conditional_edges: dict[str, tuple[RouterFunc, dict[str, str] | None]] = {}
+        self._node_tools: dict[str, tuple[str, ...] | None] = {}
 
-    def add_node(self, name: str, func: NodeFunc) -> StateGraph:
+    def add_node(
+        self, name: str, func: NodeFunc, *, allowed_tools: Sequence[str] | None = None
+    ) -> StateGraph:
+        """声明运行与恢复共用的节点权限上限。None 仅受 RBAC 和步骤限制，空序列禁用工具。"""
         if not name or name == END:
             raise ValueError(f"非法节点名称: {name!r}")
         if name in self._nodes:
             raise ValueError(f"节点 '{name}' 已存在")
         self._nodes[name] = func
+        self._node_tools[name] = None if allowed_tools is None else tuple(allowed_tools)
         return self
 
     def set_entry_point(self, name: str) -> StateGraph:
@@ -648,6 +683,7 @@ class StateGraph:
             name=self.name,
             entry_point=self._entry_point,
             nodes=dict(self._nodes),
+            node_tools=dict(self._node_tools),
             edges=dict(self._edges),
             conditional_edges=dict(self._conditional_edges),
         )
@@ -768,6 +804,20 @@ class GraphEngine:
             cancel_event=cancel_event,
             step_checkpoint_callback=_step_checkpoint if self.checkpoint_store is not None else None,
         )
+
+    def _bind_node(
+        self,
+        runtime: EngineRuntime,
+        state: AgentState,
+        node: str,
+        batch_tools: tuple[str, ...] | None = None,
+    ) -> bool:
+        # 断点只能收窄当前图的授权。节点不匹配或已移除时，先补齐拒绝回执再终止。
+        valid = node == state.current_node and node in self.graph.nodes
+        runtime._active_node = node
+        runtime._node_tools = self.graph.node_tools.get(node, ()) if valid else ()
+        runtime._batch_tools = runtime._effective_tools(batch_tools)
+        return valid
 
     @staticmethod
     def _seal_remaining_tool_calls(
@@ -1183,7 +1233,7 @@ class GraphEngine:
 
             state.step_count += 1
             state.current_node = current_node
-            active_runtime._active_node = current_node
+            self._bind_node(active_runtime, state, current_node)
             node_start_ts = time.perf_counter()
 
             yield self._emit(
@@ -1601,6 +1651,7 @@ class GraphEngine:
             try:
                 # 直接续跑且存在尚未执行的同批次剩余工具调用时，先仅补跑剩余工具（绝不重复已完成工具）
                 if not has_supplement and paused.remaining_tool_calls:
+                    valid_node = self._bind_node(runtime, state, paused.node, paused.allowed_tools)
                     remaining_reqs = [
                         ToolCallRequest.model_validate(item)
                         for item in paused.remaining_tool_calls
@@ -1609,7 +1660,8 @@ class GraphEngine:
                         state,
                         turn_ctx,
                         remaining_reqs,
-                        node_name=resume_node,
+                        node_name=paused.node,
+                        allowed_tools=runtime._batch_tools,
                     ):
                         yield self._emit(ev)
 
@@ -1628,6 +1680,9 @@ class GraphEngine:
                         ):
                             yield appr_ev
                         return
+
+                    if not valid_node:
+                        raise ValueError(f"无法确认暂停工具的来源节点 '{paused.node}'。")
 
                 async for ev in self._run_graph_loop(
                     state=state,
@@ -1731,6 +1786,7 @@ class GraphEngine:
             cancel_event=cancel_event,
         )
 
+        valid_node = self._bind_node(runtime, state, pending.node, pending.allowed_tools)
         async with self.tracer.span(
             f"resume:{self.graph.name}",
             kind="approval",
@@ -1825,6 +1881,9 @@ class GraphEngine:
                         )
                         if cancelled:
                             tool_span.status = "interrupted"
+                        elif exec_result is not None and exec_result.permission_denied:
+                            tool_span.status = "interrupted"
+                            tool_span.attributes.update(ok=False, permission_denied=True)
                     if cancelled:
                         resume_span.status = "interrupted"
                         if state.paused_state is None:
@@ -1942,6 +2001,7 @@ class GraphEngine:
                         turn_ctx,
                         remaining_reqs,
                         node_name=pending.node,
+                        allowed_tools=runtime._batch_tools,
                     ):
                         yield self._emit(ev)
 
@@ -1960,6 +2020,9 @@ class GraphEngine:
                         ):
                             yield appr_ev
                         return
+
+                if not valid_node:
+                    raise ValueError(f"无法确认审批工具的来源节点 '{pending.node}'。")
 
                 # 从挂起节点继续运行图循环（例如重新进入 agent_executor 汇总结果）
                 async for ev in self._run_graph_loop(
