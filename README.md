@@ -102,11 +102,13 @@ HTTP 默认使用 `AUTH_MODE=jwt`。在 .env 中设置 `AUTH_JWT_ISSUER`、专�
 
 只允许外部受信任的身份服务签发访问令牌。客户端按 [认证契约](.agents/docs/API.md) 传入 Bearer 凭证。仅 `GET /health` 匿名可用。Swagger 页面和 OpenAPI 请求也需要携带凭证，可用支持设置请求头的客户端读取。M1 只建立身份来源，现有会话和附件权限仍有跨租户风险，尤其不能将既有工具的 `admin` 当成已完成资源隔离的保证。
 
-本地联调可显式设置 `APP_ENV=dev`、`AUTH_MODE=mock`，用 `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"` 生成临时 `AUTH_MOCK_TOKEN`，作为 Bearer 凭证使用。只绑定回环地址，不通过代理公开。该模式固定为测试租户的访客，独立于 `LLM_MOCK_MODE`。不要把凭证提交到仓库。
+本地联调可显式设置 `APP_ENV=dev`、`AUTH_MODE=mock`，用 `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"` 生成临时 `AUTH_MOCK_TOKEN`，作为 Bearer 凭证使用。该模式固定为测试租户的访客，独立于 `LLM_MOCK_MODE`。不要把凭证提交到仓库。
+
+Mock 根据 ASGI 客户端地址判断请求是否来自本机。仅绑定回环地址，并按下方命令禁用代理头解析，避免转发头改变地址判断。不要通过反向代理或端口转发公开 Mock 服务。CLI 与 Alembic 共用配置校验，`AUTH_MODE` 只能填写 `jwt` 或 `mock`，无需为它们配置公钥。
 
 ```bash
 uv run alembic upgrade head
-uv run uvicorn server.app:app --host 127.0.0.1 --port 8000 --reload
+uv run uvicorn server.app:app --host 127.0.0.1 --port 8000 --no-proxy-headers --reload
 ```
 （完整接口契约与错误码见 [.agents/docs/API.md](.agents/docs/API.md)。）
 
