@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import inspect
+import os
+import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 
 import httpx
 import pytest
@@ -300,3 +303,59 @@ async def test_cli_shutdown_when_loop_raises(
     assert shutdowns == ["shutdown"]
     assert f"graph={GRAPH_NAME}" in output
     assert MARKER in output
+
+
+def _run_isolated(code: str) -> subprocess.CompletedProcess[str]:
+    project_root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(project_root) + os.pathsep + env.get("PYTHONPATH", "")
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=project_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_importing_bootstrap_does_not_register_sample_business() -> None:
+    result = _run_isolated(
+        "\n".join(
+            [
+                "import sys",
+                "import domain.bootstrap",
+                "from core.registry import registry",
+                "names = [item['name'] for item in registry.list_tools()]",
+                "assert 'lookup_order' not in names, names",
+                "assert 'refund_order' not in names, names",
+                "assert 'domain.graphs' not in sys.modules",
+                "assert 'domain.graphs.sample_graph' not in sys.modules",
+                "assert 'domain.tools.sample_tools' not in sys.modules",
+            ]
+        )
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_default_assembly_registers_sample_tools_once() -> None:
+    result = _run_isolated(
+        "\n".join(
+            [
+                "import domain.bootstrap",
+                "from core.registry import registry",
+                "from domain.mock_llm import sample_order_mock_handler",
+                "first = domain.bootstrap.build_business_assembly(mock_mode=False)",
+                "second = domain.bootstrap.build_business_assembly(mock_mode=True)",
+                "names = [item['name'] for item in registry.list_tools()]",
+                "assert names.count('lookup_order') == 1, names",
+                "assert names.count('refund_order') == 1, names",
+                "assert first.graph.name == 'sample_order_assistant'",
+                "assert set(first.graph.nodes) == {'intent_router', 'agent_executor'}",
+                "assert second.graph.name == first.graph.name",
+                "assert first.mock_handler is None",
+                "assert second.mock_handler is sample_order_mock_handler",
+            ]
+        )
+    )
+    assert result.returncode == 0, result.stderr
